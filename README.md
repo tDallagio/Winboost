@@ -4,17 +4,15 @@ Optimizador de rendimiento para Windows 10/11 con interfaz WPF: tweaks reversibl
 por uno, limpieza de archivos, score de salud verificable, quita de bloatware, sistema
 de licencias y modo CLI.
 
-**[Descargar la ultima version](https://github.com/tDallagio/PC-optimizer/releases/latest)** · Windows 10 / 11 · Requiere ejecutar como Administrador
+**[Descargar la ultima version](https://github.com/tDallagio/Winboost/releases/latest)** · Windows 10 / 11 · Requiere ejecutar como Administrador
 
 ---
 
 ## Instalacion
 
-1. Descarga el instalador desde la [pagina de releases](https://github.com/tDallagio/PC-optimizer/releases/latest) (`WinBoost_Setup_x.x.exe`).
+1. Descarga el instalador desde la [pagina de releases](https://github.com/tDallagio/Winboost/releases/latest) (`WinBoost_Setup_x.x.exe`).
 2. Ejecutalo y segui el asistente. La app se instala en `Program Files` y crea accesos directos.
 3. Al abrir, WinBoost solicita permisos de administrador (necesarios para aplicar tweaks del sistema).
-
-WinBoost incluye un trial de 14 dias con todas las funciones Pro habilitadas.
 
 > **Nota sobre antivirus:** el ejecutable es un .exe C#/.NET 8 nativo (self-contained
 > single-file), lo que elimina el falso positivo que daba la version PowerShell anterior
@@ -101,9 +99,7 @@ WinBoost incluye un trial de 14 dias con todas las funciones Pro habilitadas.
 ### Sistema de licencias
 - **Free:** limpieza y diagnostico basico
 - **Pro:** todos los tweaks, backups, bloatware, mantenimiento automatico
-- **Tecnico:** Pro + modo CLI + multi-PC
-- Trial de 14 dias con banner de estado en Home
-- Activacion por clave con firma RSA-2048 (Pro atada a hardware, Tecnico multi-PC)
+- Activacion por clave con firma RSA-2048 (Pro atada a hardware)
 
 ### Modo CLI / silencioso
 ```

@@ -829,15 +829,6 @@
                     <TextBlock Text="PRO" FontSize="10" Foreground="#E8A044" FontWeight="SemiBold"/>
                   </StackPanel>
                 </Border>
-                <Border x:Name="badgeLicenseTech" Background="#0A1E24" CornerRadius="6"
-                        BorderBrush="#1E6E85" BorderThickness="1"
-                        Padding="9,2" Margin="0,0,6,6" Visibility="Collapsed" VerticalAlignment="Center">
-                  <StackPanel Orientation="Horizontal">
-                    <ui:SymbolIcon Symbol="ShieldCheckmark16" FontSize="12" Width="12" Height="12" Foreground="#33D6FF"
-                                   VerticalAlignment="Center" Margin="0,0,4,0"/>
-                    <TextBlock Text="TECH" FontSize="10" Foreground="#33D6FF" FontWeight="SemiBold"/>
-                  </StackPanel>
-                </Border>
                 <!-- Prompt 82: badge de trial ("PRUEBA · Xd") eliminado junto con el trial de 14 dias. -->
               </WrapPanel>
               <!-- Badges de estado laptop/update (movidos; visibles solo segun deteccion/updater).
@@ -1290,8 +1281,8 @@
               </StackPanel>
             </Grid>
             <!-- Prompt 82: el banner de trial (cuenta regresiva de dias + boton "Activar Pro")
-                 se elimino junto con el trial de 14 dias. El estado del plan (Free / Pro /
-                 Tecnico) se ve en la pestaña Licencia y en el badge del sidebar. -->
+                 se elimino junto con el trial de 14 dias. El estado del plan (Free / Pro)
+                 se ve en la pestaña Licencia y en el badge del sidebar. -->
           </StackPanel>
 
           <!-- b) MEDIDORES CPU / RAM / GPU (gauge custom: track + arco + % al centro; sin modelo) -->
@@ -2220,7 +2211,7 @@
               <TextBlock x:Name="lblLicenseStatus" Text="Version gratuita activa"
                          FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushFgMuted}"
                          Margin="0,0,0,6"/>
-              <TextBlock Text="Las licencias Pro y Tecnico desbloquean la desinstalacion de bloatware, el mantenimiento automatico programado y la reversion de sesiones desde el Historial."
+              <TextBlock Text="La licencia Pro desbloquea la desinstalacion de bloatware, el mantenimiento automatico programado y la reversion de sesiones desde el Historial."
                          FontSize="12" Foreground="{DynamicResource BrushFgDim}" TextWrapping="Wrap"/>
             </StackPanel>
           </Border>

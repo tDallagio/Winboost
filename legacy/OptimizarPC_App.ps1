@@ -3126,7 +3126,7 @@ $btnRun.Add_Click({
 # URL del version.json en tu GitHub Gist o repo.
 # Campos esperados: version, releaseUrl, downloadUrl, sha256, changelog
 # ============================================================
-$UPDATE_CHECK_URL        = "https://raw.githubusercontent.com/tDallagio/PC-optimizer/main/version.json"
+$UPDATE_CHECK_URL        = "https://raw.githubusercontent.com/tDallagio/Winboost/main/version.json"
 $script:updateReleaseUrl = ""
 $script:updateMeta       = $null
 

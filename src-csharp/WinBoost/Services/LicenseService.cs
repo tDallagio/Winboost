@@ -4,7 +4,7 @@ using System.Text;
 
 namespace WinBoost.Services;
 
-internal enum LicenseTier { Free, Pro, Tech }
+internal enum LicenseTier { Free, Pro }
 
 internal sealed record LicenseStatus(bool IsActivated, string HardwareId, LicenseTier Tier);
 
@@ -13,8 +13,8 @@ internal sealed record LicenseStatus(bool IsActivated, string HardwareId, Licens
 // Mirror de Get-HardwareID / Test-LicenseKey / Get-LicenseStatus del PS1.
 // La clave privada la tiene solo el emisor.
 // El trial gratuito de 14 dias se elimino (prompt 82): era client-side y
-// burlable editando settings.json. IsPro/IsTech solo se activan con una
-// licencia Pro/Tech real; cualquier otro caso es Free.
+// burlable editando settings.json. IsPro solo se activa con una licencia Pro
+// real (atada a hardware); cualquier otro caso es Free.
 // ============================================================
 internal sealed class LicenseService
 {
@@ -31,13 +31,8 @@ internal sealed class LicenseService
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
         ".OptimizarPC", "license.key");
 
-    private static readonly string TechLicensePath = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".OptimizarPC", "tech_license.key");
-
-    // Estado en memoria (reemplaza $script:IS_PRO / IS_TECH del PS1)
-    internal bool IsPro  { get; private set; }
-    internal bool IsTech { get; private set; }
+    // Estado en memoria (reemplaza $script:IS_PRO del PS1)
+    internal bool IsPro { get; private set; }
 
     private string? _cachedHwid;
 
@@ -100,32 +95,11 @@ internal sealed class LicenseService
         catch { return false; }
     }
 
-    // Mirror de Test-TechLicenseKey: TECH-<Base64>, firma sobre "WINBOOST-TECH" (multi-PC).
-    internal bool TestTechLicenseKey(string key)
-    {
-        if (string.IsNullOrWhiteSpace(key)) return false;
-        if (!key.StartsWith("TECH-", StringComparison.Ordinal)) return false;
-        string sig = key[5..];
-        try { Convert.FromBase64String(sig); } catch { return false; }
-        try { return TestSignature("WINBOOST-TECH", sig); } catch { return false; }
-    }
-
-    // Mirror de Get-LicenseStatus: lee tech_license.key (multi-PC) y license.key (Pro).
+    // Mirror de Get-LicenseStatus: lee license.key (Pro).
     internal LicenseStatus GetStatus()
     {
         string hwid = "";
         try { hwid = GetHardwareId(); } catch { }
-
-        if (File.Exists(TechLicensePath))
-        {
-            try
-            {
-                string stored = File.ReadAllText(TechLicensePath).Trim();
-                if (TestTechLicenseKey($"TECH-{stored}"))
-                    return new LicenseStatus(true, hwid, LicenseTier.Tech);
-            }
-            catch { }
-        }
 
         if (File.Exists(LicensePath))
         {
@@ -141,14 +115,11 @@ internal sealed class LicenseService
         return new LicenseStatus(false, hwid, LicenseTier.Free);
     }
 
-    // Unico evaluador de licencia: setea IsPro/IsTech desde license.key / tech_license.key.
-    // Sin licencia valida -> Free. (El trial de 14 dias se elimino en el prompt 82; ya no
-    // hay un concepto de "activo temporalmente sin licencia".)
+    // Unico evaluador de licencia: setea IsPro desde license.key. Sin licencia valida -> Free.
     internal void RefreshFromStored()
     {
         var status = GetStatus();
-        IsPro  = status.IsActivated;
-        IsTech = status.Tier == LicenseTier.Tech;
+        IsPro = status.IsActivated;
     }
 
     // ── Activacion (modulo 12C) ───────────────────────────────────────────────
@@ -158,16 +129,7 @@ internal sealed class LicenseService
         if (!TestLicenseKey(key)) return false;
         Directory.CreateDirectory(Path.GetDirectoryName(LicensePath)!);
         File.WriteAllText(LicensePath, key);
-        IsPro = true; IsTech = false;
-        return true;
-    }
-
-    internal bool ActivateTech(string key)
-    {
-        if (!TestTechLicenseKey(key)) return false;
-        Directory.CreateDirectory(Path.GetDirectoryName(TechLicensePath)!);
-        File.WriteAllText(TechLicensePath, key[5..]);
-        IsPro = true; IsTech = true;
+        IsPro = true;
         return true;
     }
 }

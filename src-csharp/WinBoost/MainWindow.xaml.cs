@@ -2077,7 +2077,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     // ── Licencias (5.1, modulos 12B/12C) ─────────────────────────────────────
     // El trial gratuito de 14 dias se elimino en el prompt 82. IsPro solo es true con
-    // una licencia Pro/Tech real; sin licencia -> Free. Los features protegidos por
+    // una licencia Pro real; sin licencia -> Free. Los features protegidos por
     // LockProFeature no cambiaron (Desinstalar bloatware, Mantenimiento automatico,
     // Revertir sesion) -- que MAS gatear para Free queda pendiente (ver PENDIENTES.md).
 
@@ -2089,14 +2089,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         UpdateLicenseBadge();
     }
 
-    // Mirror de Lock-ProFeature: bloquea (true) si no hay licencia Pro/Tech.
+    // Mirror de Lock-ProFeature: bloquea (true) si no hay licencia Pro.
     private bool LockProFeature(string featureName = "")
     {
         if (App.License.IsPro) return false;
 
         string baseName = string.IsNullOrEmpty(featureName) ? "Esta funcion" : featureName;
         System.Windows.MessageBox.Show(
-            $"{baseName} es exclusiva de las licencias Pro y Tecnico.\n\n" +
+            $"{baseName} es exclusiva de la licencia Pro.\n\n" +
             "Activa tu licencia en la pestaña Licencia para usarla.",
             "WinBoost - Funcion Pro",
             MessageBoxButton.OK, MessageBoxImage.Information);
@@ -2104,21 +2104,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     }
 
     // Badge de licencia junto al wordmark del sidebar + texto de estado en la pestaña
-    // Licencia. Tres estados: Tecnico / Pro / Free (el trial se elimino en el prompt 82).
+    // Licencia. Dos estados: Pro / Free.
     private void UpdateLicenseBadge()
     {
         var lic = App.License;
         badgeLicenseFree.Visibility = Visibility.Collapsed;
         badgeLicensePro.Visibility  = Visibility.Collapsed;
-        badgeLicenseTech.Visibility = Visibility.Collapsed;
 
-        if (lic.IsTech)
-        {
-            badgeLicenseTech.Visibility = Visibility.Visible;
-            lblLicenseStatus.Text       = "WinBoost TECNICO activado - multi-PC";
-            lblLicenseStatus.Foreground = BrushGreen;
-        }
-        else if (lic.IsPro)
+        if (lic.IsPro)
         {
             badgeLicensePro.Visibility = Visibility.Visible;
             lblLicenseStatus.Text       = "WinBoost PRO activado";
@@ -2142,7 +2135,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         timer.Start();
     }
 
-    // Mirror del btnActivateLicense: valida y persiste la clave (tier Tecnico o Pro).
+    // Mirror del btnActivateLicense: valida y persiste la clave Pro.
     private void ActivateLicense()
     {
         string key = txtLicenseKey.Text.Trim();
@@ -2153,24 +2146,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
-        // Tier Tecnico (TECH-<Base64>, multi-PC)
-        if (key.StartsWith("TECH-", StringComparison.Ordinal))
-        {
-            if (App.License.ActivateTech(key))
-            {
-                UpdateLicenseBadge();
-                lblActivationResult.Text       = "Licencia Tecnico activada. Valida en cualquier equipo.";
-                lblActivationResult.Foreground = BrushGreen;
-            }
-            else
-            {
-                lblActivationResult.Text       = "Clave Tecnico invalida. Asegurate de pegarla exactamente como la recibiste.";
-                lblActivationResult.Foreground = BrushRed;
-            }
-            return;
-        }
-
-        // Tier Pro (firma RSA Base64, hardware-bound)
+        // Licencia Pro (firma RSA Base64, hardware-bound)
         if (App.License.ActivatePro(key))
         {
             UpdateLicenseBadge();

@@ -18,7 +18,7 @@ internal sealed record UpdateMeta(
 internal sealed class UpdateService
 {
     private const string CheckUrl =
-        "https://raw.githubusercontent.com/tDallagio/PC-optimizer/main/version.json";
+        "https://raw.githubusercontent.com/tDallagio/Winboost/main/version.json";
 
     private static readonly HttpClient Http = CreateClient();
 

@@ -306,8 +306,6 @@ vs. esfuerzo, tal como está clasificado en el benchmark competitivo.
         no corran dos a la vez. DISM necesita internet / WU funcional.
       - Reset Windows Update (re-registrar DLLs + reiniciar servicios).
       - WinGet Reinstall (restaurar winget si falla) — **implementar antes** que el instalador WinGet.
-      - Set Up Autologin — **debilita la seguridad**: gate con advertencia explícita + confirmación;
-        candidato a tier Técnico.
 - [ ] **Paneles legacy de Windows** (`Process.Start` de cada `.cpl`/comando; trivial, sin riesgo):
       Control Panel, `ncpa.cpl`, `powercfg.cpl`, `intl.cpl`, `mmsys.cpl`, `sysdm.cpl`, `netplwiz`.
 - [ ] **DNS — más proveedores** (el selector ya existe; el hint debe explicar qué filtra cada uno):
@@ -324,12 +322,12 @@ vs. esfuerzo, tal como está clasificado en el benchmark competitivo.
       qué claves toca cada preset + undo por BackupService.
 - [ ] **Windows Features toggle** (DISM): seguros → .NET (2/3/4), Legacy Media, F8 Recovery, NFS.
       ⚠️ Hyper-V/WSL/Sandbox requieren reinicio + virtualización, y **Hyper-V activa VBS** (costo de
-      FPS + conflicto con anticheats — contramano del pitch gaming): si se agregan, tier Técnico con
+      FPS + conflicto con anticheats — contramano del pitch gaming): si se agregan, tier Pro con
       advertencia explícita, o recortar la lista. "Daily Registry Backup" programado: sinergia
       natural con BackupService + auto-mantenimiento.
 - [ ] **Export/Import config** (paridad de automatización): `WinBoost.exe -Silent -Config perfil.json`
       (el JSON sale del export del item 3.7). Esfuerzo bajo sobre la infra ya validada; venta directa
-      al tier Técnico.
+      al tier Pro.
 - [ ] **Power plan con identidad propia** ("Plan WinBoost") — quick win de marketing, el preset de
       energía ya existe.
 - [ ] **Automatización de drivers (versión honesta):** detectar desactualizados + **linkear al
@@ -337,9 +335,6 @@ vs. esfuerzo, tal como está clasificado en el benchmark competitivo.
 - [ ] **Tests de red como diagnóstico:** latencia, jitter, DNS. NO "packet optimization" mágica.
 - [ ] **Guía BIOS educativa** por fabricante. Tocar BIOS desde la app **JAMÁS** (la competencia
       tampoco lo hace: es guía asistida vendida como premium).
-- [ ] **OpenSSH Server** (nicho Técnico): `Add-WindowsCapability` + sshd + regla firewall :22. Abre
-      superficie de ataque real → solo Técnico, con advertencia, y el toggle de apagado revierte
-      TODO (servicio + firewall).
 
 ## Prioridad 4 — Feature estrella (v5.0, esfuerzo alto)
 
@@ -405,11 +400,6 @@ aisladas. (La tercera pata —qué hacer con el trial— ya se resolvió por sep
       `LockProFeature` con un mensaje único sin mención de trial, banner y badge de trial de Home
       eliminados sin reemplazo. Detalle en `CHANGELOG.md`, entrada **"Eliminación del trial gratuito
       de 14 días (82_eliminar_trial_gratuito.txt)"**.
-- [ ] **Clave Tech = llave maestra global** (firma sobre la constante `WINBOOST-TECH`, sin variable →
-      `Gen-License.ps1` genera siempre la misma cadena; una clave desbloquea cualquier PC para
-      siempre, sin revocación). Regla a adoptar: **toda clave que valga dinero firma sobre algo único**
-      (mínimo el HWID). Destino: degradar Tech a testing interno, O reconstruirla como tier de pago
-      único (lifetime/ULTRA) firmando `WINBOOST-<TIER>-<HWID>(-<comprador>)`.
 - [ ] **Gate de Pro perdido para casi toda la app** (efecto colateral no advertido del corte 66). El
       único gate que cubría los tweaks/servicios era el botón "Ejecutar" del tab Optimizar clásico
       (`OnRunOptimizationAsync`, gateado con `LockProFeature` desde la fase 5.1); los toggles por
@@ -423,17 +413,18 @@ aisladas. (La tercera pata —qué hacer con el trial— ya se resolvió por sep
       (por fila y "Revertir última sesión"). **Decisión de Tomy (prompt 81): NO se restaura el gate
       todavía** — qué bloquear para Free se decide en conjunto con la eliminación del trial y el
       rediseño de tiers, no aislado. Sin cambio de código en el prompt 81.
-- Dirección del rediseño (sin fecha): degradar Tech; planes **Free / Pro / Ultra** (se saca Tech, se
-  agrega **Ultra** sobre Pro) — pasar el gating booleano `IS_PRO`/`IS_TECH` a **niveles ordenables** +
-  mensaje de firma por tier. **El trial de 14 días ya se eliminó por completo (corte 82)** — decisión
-  de Tomy (prompt 81), reemplazó a la idea previa de acortarlo a 3–7 días; ver el ítem "Trial sin
-  integridad" arriba.
+- Dirección del rediseño (sin fecha): **Tech ya se eliminó del producto C# (corte 87, ver
+  `CHANGELOG.md`)** — el modelo queda **Free / Pro** (Pro atada a hardware). Dirección abierta: planes
+  **Free / Pro / Ultra** (agregar **Ultra** sobre Pro) — pasar el gating booleano `IS_PRO` a
+  **niveles ordenables** + mensaje de firma por tier. **El trial de 14 días ya se eliminó por completo
+  (corte 82)** — decisión de Tomy (prompt 81), reemplazó a la idea previa de acortarlo a 3–7 días; ver
+  el ítem "Trial sin integridad" arriba.
 
 ## Pre-lanzamiento
 
 - [ ] **Testing externo en Win10 y Win11 limpios, SOBRE EL .EXE PUBLICADO** (self-contained
       single-file de `Publish-CSharp.ps1`, no el Debug) — regresión completa: optimización al 100%,
-      backup/restore revierte valores reales, bloatware, licencias Free/Pro/Tech, auto-updater,
+      backup/restore revierte valores reales, bloatware, licencias Free/Pro, auto-updater,
       escaneo de driver store. Pasar a 2-3 personas de confianza, usar sin explicarles nada, traer
       bugs al chat.
 - [ ] **Auditar la base de datos de bloatware.** Bug encontrado: 3 entradas de Xbox tenían nombres de
@@ -558,6 +549,15 @@ aisladas. (La tercera pata —qué hacer con el trial— ya se resolvió por sep
 - Ofuscación del PS1 — irrelevante (PS1 jubilado a legacy).
 - Verificación online de versiones de drivers — frágil (la automatización de drivers honesta la reemplaza).
 - Runspace completo — superado por el async nativo de C#.
+- Set Up Autologin — herramienta de administración de equipos de terceros, no de optimización de la PC
+  propia (fuera del público objetivo). Implica escribir la contraseña del usuario en el registro en
+  texto plano: incompatible con el posicionamiento de transparencia y seguridad del producto. Se había
+  evaluado como feature de tier Técnico, tier eliminado en el corte 87 (ver `docs/CHANGELOG.md`,
+  "Eliminación del tier Técnico").
+- OpenSSH Server — herramienta de administración de equipos de terceros, no de optimización de la PC
+  propia (fuera del público objetivo). Abre un puerto de escucha en la máquina del usuario: mismo
+  criterio de seguridad. Se había evaluado como feature de tier Técnico, tier eliminado en el corte 87
+  (ver `docs/CHANGELOG.md`).
 
 ## Diferenciadores actuales (no perder de vista)
 

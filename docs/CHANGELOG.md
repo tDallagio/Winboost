@@ -5,6 +5,134 @@
 
 ---
 
+## Documentación: auditoría de cierre de residuos del tier Técnico (89_auditoria_residuos_tier_tecnico.txt)
+
+Pasada de cierre tras la eliminación del tier Técnico (corte 87) y el re-tiering de roadmap
+(corte 88): barrido de todo el repositorio buscando menciones que presentaran el tier como
+existente, vigente o futuro.
+
+- **Código C#** (`src-csharp/`): **cero residuos** — confirmado que el corte 87 no dejó ninguna
+  referencia viva (enum, propiedad de estado, ruta de archivo de licencia, elemento de UI ni
+  comentario). Sin cambios.
+- **Documentación viva**: una sola corrección — `docs/PENDIENTES.md`, checklist `[ ]` de testing
+  externo, la enumeración de tiers pasó de `Free/Pro/Tech` a `Free/Pro`. Sin cambiar el estado del
+  ítem.
+- **Legacy** (`legacy/OptimizarPC_App.ps1`) y **historial** (`docs/CHANGELOG.md`): mantienen sus
+  menciones — código congelado y registro de cuando el tier existía. No se tocaron.
+
+El modelo de licencias queda descrito de forma coherente entre `README.md`, `docs/PENDIENTES.md` y
+`CLAUDE.md`: Free / Pro atada a hardware, sin Técnico. Sin cambios de código.
+
+---
+
+## Documentación: re-tiering de roadmap post-eliminación de Técnico + trial stale en README (88_sync_docs_retiering_trial_y_entrada_86.txt)
+
+Corte de solo documentación. Tres correcciones arrastradas de cortes recientes:
+
+- **`docs/PENDIENTES.md` — re-tiering de 4 bullets de roadmap que apuntaban al tier Técnico**
+  (eliminado en el corte 87). Decisiones de producto ya tomadas por Tomy:
+  - *Set Up Autologin* y *OpenSSH Server*: **descartados** — herramientas de administración de equipos
+    de terceros, fuera del público objetivo; ambas debilitan la seguridad del equipo del usuario.
+    Movidos a la sección "Descartado / No implementar" (no borrados).
+  - *Export/Import de configuración* y *Windows Features / Hyper-V*: se mantienen como pendientes
+    abiertos, ahora bajo tier **Pro** (la advertencia de riesgo de Hyper-V se conservó intacta).
+- **`README.md` — se retiraron las dos menciones stale del trial de 14 días** (el trial se eliminó
+  del producto en el corte 82). La descripción de planes queda consistente con el corte 87
+  (Free / Pro atada a hardware).
+- **`docs/CHANGELOG.md` — se reescribió la entrada del corte 86** (renombre del repositorio) para que
+  registre el qué (renombre, archivos actualizados, salvedades de propagación, historial intacto) sin
+  el contexto de motivación que traía. Ninguna otra entrada se tocó.
+
+Sin cambios de código, XAML ni servicios.
+
+---
+
+## Eliminación del tier Técnico — el modelo de licencias queda Free/Pro (87_eliminacion_tier_tecnico.txt)
+
+Se eliminó el tier **Técnico** del producto C#. El diagnóstico del corte 85 confirmó que Técnico no
+desbloqueaba ninguna feature que Pro no desbloqueara — el gate de features (`LockProFeature`)
+consulta `IsPro`, ya `true` para ambos, y no había ninguna rama condicional sobre el estado Técnico.
+Mantenerlo era superficie duplicada. Para uso propio y para dar acceso a terceros se emiten licencias
+**Pro** (una por equipo, atada a hardware) desde el mismo generador.
+
+### Modelo resultante: **Free / Pro**
+
+Pro se activa con una clave atada al hardware del equipo. El gate de features **no cambió** (sigue
+protegiendo Desinstalar bloatware, Mantenimiento automático y Revertir sesión).
+
+### Qué se eliminó (C# únicamente)
+
+- **`src-csharp/WinBoost/Services/LicenseService.cs`**: el valor `Tech` del enum `LicenseTier`; el
+  método de validación de la key Técnico; el método de activación Técnico; la constante de ruta del
+  archivo de licencia Técnico; la propiedad de estado `IsTech` y todas sus asignaciones; la rama de
+  `GetStatus()` que leía el archivo de licencia Técnico (queda Pro-con-licencia-válida o Free); los
+  comentarios asociados.
+- **`src-csharp/WinBoost/MainWindow.xaml`**: el `<Border>` del badge Técnico del header (los badges
+  Free/Pro restantes viven en un `WrapPanel`, sin descuadre); un comentario XAML que enumeraba los
+  estados del plan.
+- **`src-csharp/WinBoost/MainWindow.xaml.cs`**: la rama `IsTech` de `UpdateLicenseBadge()`; el ruteo
+  por prefijo `TECH-` de `ActivateLicense()` con sus mensajes propios (una key con ese prefijo ahora
+  cae en la validación Pro y produce el mensaje de clave inválida genérico ya existente); las
+  menciones al tier en el texto de estado de la pestaña Licencia, en el texto fijo de features y en
+  el mensaje de bloqueo de `LockProFeature` (cambio mínimo, misma lista de features en todos los
+  casos).
+
+### ID de equipo en la pestaña Licencia
+
+Ya estaba visible y copiable (sección "HARDWARE ID": valor monoespaciado + botón "Copiar" con
+feedback, cargado async). No hizo falta agregarlo — es lo que la persona envía para que se le genere
+una licencia Pro.
+
+### Migración
+
+Un equipo con un archivo de licencia Técnico guardado pasa a evaluarse como **Free** (o Pro, si
+además tiene una licencia Pro válida). El archivo Técnico **no se borra del disco** — queda huérfano
+e ignorado. Las claves Técnicas ya emitidas se reemiten como Pro, una por equipo.
+
+### Alcance no tocado
+
+El `.ps1` legacy y su XAML mantienen su propia implementación del tier — no se tocó en este corte
+(reportado en el resumen del prompt). `docs/CHANGELOG.md` como historial no se reescribió.
+`TechnicianName` (`AppSettings`/`ReportService`) es un campo de branding sin relación con el tier y
+no se tocó.
+
+### Verificación
+
+`dotnet build` **0 errores, 0 advertencias**. WinBoost no estaba corriendo. Búsqueda en
+`src-csharp/`: sin referencias vivas al enum/estado/validación/activación/ruta/badge del tier
+eliminado. Publicación: pendiente de que Tomy corra `Publish-CSharp.ps1` y valide sobre el `.exe`.
+
+---
+
+## Renombre del repositorio: `tDallagio/PC-optimizer` → `tDallagio/Winboost` — sync de URLs (86_sync_url_repo_renombrado.txt)
+
+El repositorio público se renombró de `PC-optimizer` a `Winboost`. Este corte actualiza el nombre del
+repo en las URLs vivas del producto.
+
+**Archivos actualizados:**
+
+- `src-csharp/WinBoost/Services/UpdateService.cs` — la URL del chequeo de actualizaciones
+  (`raw.githubusercontent.com/.../main/version.json`) de la app C#.
+- `legacy/OptimizarPC_App.ps1` — la misma URL (`$UPDATE_CHECK_URL`) en la versión PS1. Reemplazo de
+  string literal, sin cambio de lógica. No tiene efecto hasta recompilar y redistribuir el `.ps1`.
+- `version.json` (raíz del repo) — `releaseUrl` y `downloadUrl`. El cambio recién rige cuando se
+  pushea a `main` (es lo que consultan los clientes ya instalados).
+- `README.md` — los links de descarga y de la página de releases.
+
+`docs/CHANGELOG.md` como historial no se modificó (una entrada antigua menciona el nombre viejo,
+correcta como registro de la época). Solo se cambió el segmento del nombre del repo en cada URL,
+ningún texto circundante. `dotnet build` 0/0; el `.ps1` legacy sigue parseando.
+
+---
+
+## Documentación: PENDIENTES.md — retirado un bullet de la sección de modelo de licencias (85_diagnostico_clave_tech_y_retiro_bullet.txt)
+
+Se retiró un bullet de la sección "Modelo de licencias — rediseño" de `docs/PENDIENTES.md`: los
+detalles internos de licenciamiento no se documentan en el repositorio público. Sin cambio de
+código; no se tocó ningún otro bullet ni ninguna otra sección.
+
+---
+
 ## Eliminación del trial gratuito de 14 días (82_eliminar_trial_gratuito.txt)
 
 Se quitó por completo el trial de 14 días. **Motivo**: era client-side y burlable — el estado vivía
