@@ -5,6 +5,36 @@
 
 ---
 
+## Documentación: sincronización completa de CLAUDE.md contra el código real (90_sync_completo_claude_md.txt)
+
+Primera pasada completa de sincronización sobre `CLAUDE.md` (el README ya la había recibido en el
+corte 80). Se verificó afirmación por afirmación contra el código, tomando el código como fuente de
+verdad, no el `CHANGELOG.md`. Categorías de desync corregidas:
+
+- **Agrupación del sidebar**: tres bullets seguían describiendo Tweaks, Network y Limpieza como
+  grupos propios "separados de PRINCIPAL/SISTEMA". El corte 78 los había colapsado dentro de
+  **PRINCIPAL**. Se corrigieron los tres y se agregó una línea con la agrupación real completa, que
+  el documento nunca había enumerado.
+- **Elementos de UI inexistentes**: la nota del tab Optimizar clásico citaba el banner de trial
+  (`bannerTrial`/`lblTrialText`/`btnTrialUpgrade`/`UpdateTrialBanner`, eliminados en el corte 82),
+  `footerBar` y una lista de métodos y clases borrados en el corte 66. Ninguno existe en el árbol.
+- **Descripción desactualizada de pantallas**: Limpieza figuraba como "UNA sola card" (tiene tres
+  bloques desde el corte 75); el overlay de Consola figuraba abriéndose automáticamente al correr
+  "optimización" (hoy son TRIM/Desfrag y Bloatware); la card de DNSFlush figuraba como hecha a mano
+  (la genera `BuildQuickActionCard`).
+- **Punteros a documentación**: el aviso de la clave pública RSA vieja del legacy apuntaba a
+  `legacy/README.md`, donde ya no está (se retiró en el commit `0eb966f`); queda solo el puntero a
+  este archivo. La referencia a `docs/PENDIENTES.md` describía una estructura de "fases 0-6" que ese
+  archivo ya no tiene (hoy son tres módulos).
+
+Verificado sin cambios: orden de tabs (índices 0-9 contra `SetActiveNav` y los `TabItem` del XAML),
+rutas de archivos, universo de 27 tweaks (24 + 3 de categoría "Red"), categoría de los 3 controles
+ex-Tuning Avanzado, los 14 estilos de botón, la paleta de color, el modelo de licencias (sin
+menciones de trial ni de tier Técnico) y las instrucciones de build. Sin cambios de código, XAML ni
+scripts.
+
+---
+
 ## Documentación: auditoría de cierre de residuos del tier Técnico (89_auditoria_residuos_tier_tecnico.txt)
 
 Pasada de cierre tras la eliminación del tier Técnico (corte 87) y el re-tiering de roadmap

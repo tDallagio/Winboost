@@ -42,7 +42,7 @@ el XAML legacy (`legacy/OptimizarPC_UI.xaml`), que quedo congelado y diverge del
 
 ## Codigo legacy (`legacy/`)
 Congelado, sin soporte. Contiene una clave publica RSA VIEJA y rotada (ver
-`legacy/README.md` y `docs/CHANGELOG.md`) — nunca redistribuir ni reactivar. Las reglas de
+`docs/CHANGELOG.md`) — nunca redistribuir ni reactivar. Las reglas de
 PowerShell 5.1/XAML con las que se desarrollo (operadores prohibidos, patron `Get-Ctrl`/
 `Flush-UI`, etc.) quedan documentadas en el historial de `docs/CHANGELOG.md`, no aca; no
 aplican a desarrollo activo. Si alguna vez hace falta tocar ese codigo (deberia ser
@@ -62,6 +62,10 @@ migraron a Tweaks); Tweaks/Network/Limpieza corrieron un indice hacia abajo. Cor
 con mas superficie de toda la app, con sus 26/26 tweaks + Limpieza ya migrados a Tweaks/Network/
 Limpieza desde los cortes anteriores (ver `docs/ARQUITECTURA_TWEAKS.md` 7.2). TODOS los indices
 restantes corrieron un lugar hacia abajo; Home arranca ahora en `SetActiveNav(1)`.
+
+Agrupacion real del sidebar (corte 78): **Home** suelto arriba de todo, grupo **PRINCIPAL** (Tweaks,
+Network, Limpieza, Bloatware) y grupo **SISTEMA** (Herramientas, Arranque, Historial); Consola,
+Ajustes y Licencia en la fila de iconos del fondo. El indice del tab NO sigue ese orden visual.
 - 0 = Herramientas
 - 1 = **Home** (dashboard de entrada; ex Info del sistema). Item `navHome`, arriba de todo del sidebar.
 - 2 = Arranque
@@ -70,53 +74,47 @@ restantes corrieron un lugar hacia abajo; Home arranca ahora en `SetActiveNav(1)
 - 5 = Ajustes
 - 6 = Licencia
 - 7 = **Tweaks** (corte 38, piloto Fase A; Scheduler CPU/HAGS/Politica termica sumados en el corte
-  56, ex tab Tuning Avanzado). Grupo propio en el sidebar (`navTweaks`), separado de
-  PRINCIPAL/SISTEMA. Cards generadas en codigo desde `App.Tweaks.All` (`TweakRegistry`), NO en
+  56, ex tab Tuning Avanzado). Item `navTweaks`, primero del grupo **PRINCIPAL** del sidebar (corte
+  78). Cards generadas en codigo desde `App.Tweaks.All` (`TweakRegistry`), NO en
   XAML a mano. Universo completo de 27 tweaks (24 acá + 3 en Network) — ver
   `docs/ARQUITECTURA_TWEAKS.md`.
-- 8 = **Network** (corte 47, Fase C Paso 1; DNS + DNSFlush sumados en el Paso 2, corte 48). Grupo
-  propio en el sidebar (`navNetwork`), hermano de Tweaks (no anidado bajo el). Misma mecanica que
+- 8 = **Network** (corte 47, Fase C Paso 1; DNS + DNSFlush sumados en el Paso 2, corte 48). Item
+  `navNetwork`, en **PRINCIPAL** debajo de Tweaks. Misma mecanica que
   Tweaks: cards generadas en codigo (`LoadNetworkTabAsync`, `MainWindow.xaml.cs`) desde
   `App.Tweaks.All` filtrado a `Categoria=="Red"` — comparten el mismo
   `_tweakCardRefs`/`BuildTweakCard`/`UpdateTweakCardUi` que Tweaks (`LoadTweaksTabAsync` excluye esa
   categoria). Nagle y TCP viven ahi (mudados desde Tweaks, misma definicion/Id, sin cambio de
   logica) junto con DisableIPv6. DNS (selector de 4 proveedores + revert real por-adaptador,
   `DnsPresetService.cs`) y DNSFlush (primer caso de `QuickActionRegistry.cs`, acciones de un solo
-  click sin estado) son card propias hechas a mano, no generadas por `BuildTweakCard` — ninguno de
-  los dos encaja en el molde `TweakDefinition`.
-- 9 = **Limpieza** (corte 49, Fase C Paso 3). Grupo propio en el sidebar (`navLimpieza`), hermano
-  de Tweaks/Network — cierra la reorganizacion que saca categorias del item unico "Tweaks". UNA sola
-  card hecha a mano (`LoadLimpiezaTabAsync`/`RunLimpiezaAsync`, `MainWindow.xaml.cs`) con los 8
-  items de limpieza ya existentes en `OptimizationService.CleanupTweaks` (subido a `internal` para
-  reusarlo) + `ConfirmOptimizationDialog` (compartido con el ex-tab Optimizar clasico, retirado en
-  el corte 66) antes de ejecutar. Sin revert (borrar temporales/cache/logs no es reversible) y sin
-  TweakStateStore de por medio.
+  click sin estado) no salen de `BuildTweakCard` — ninguno de los dos encaja en el molde
+  `TweakDefinition`: la card de DNS esta escrita a mano en el XAML del tab, y la de DNSFlush la
+  genera `BuildQuickActionCard`.
+- 9 = **Limpieza** (corte 49, Fase C Paso 3). Item `navLimpieza`, en **PRINCIPAL** debajo de Network.
+  TRES bloques (corte 75): limpieza de archivos, Mantenimiento automatico y Limpieza del Driver
+  Store — los dos ultimos mudados desde Herramientas. El primero es una card hecha a mano
+  (`LoadLimpiezaTabAsync`/`RunLimpiezaAsync`, `MainWindow.xaml.cs`) con los 8 items de limpieza de
+  `OptimizationService.CleanupTweaks` (subido a `internal` para reusarlo) +
+  `ConfirmOptimizationDialog` (hoy su unico caller) antes de ejecutar. Sin revert (borrar
+  temporales/cache/logs no es reversible) y sin TweakStateStore de por medio.
 - Consola: ya NO es tab. Overlay modal (`consoleOverlay`) via `OpenConsoleOverlay()` (icono `navConsola`,
-  badge de errores, o automatico al correr optimizacion/bloatware).
+  badge de errores, o automatico al correr TRIM/Desfrag o bloatware).
 - Info del sistema: ya NO es tab. Hardware + componentes -> overlay `systemInfoOverlay`
   (`OpenSystemInfoOverlay()`, boton "System Info" del Home). El monitor en vivo alimenta los medidores
   circulares del Home; el score alimenta la malla de salud del Home.
 - Tuning Avanzado: ya NO es tab (corte 56). Scheduler de CPU (Win32PrioritySeparation), HAGS y
   Politica termica migraron a la seccion **Tweaks** (categoria "Sistema y Rendimiento"), con revert
   real via `TweakStateStore` en vez del viejo mecanismo que llamaba `BackupService` directo.
-- **Optimizar (clasico): ya NO es tab (corte 66).** Retirado completo — XAML (`<TabItem
-  Header="Optimizar">` + `footerBar` anidado adentro) y code-behind exclusivo
-  (`OnRunOptimizationAsync`, `FinishOptimizationAsync`, `ShowCompareDialog`, `ApplyPreset`,
-  `AllOptCheckboxes`, `GetCurrentSel`, `SelectAll`, `UpdateDnsHint`, `UpdatePlanSummary`,
-  `SaveProfile`/`LoadProfile`, `OptimizationService.BuildActionPlan`) eliminados; `FinishOptimizationDialog`
-  y `CompareDialog` (clases enteras, sin otro caller) tambien. `OptimizationService.RunAsync`/
-  `GetPreset` **NO se tocaron** — siguen intactos como motor exclusivo del modo `-Silent` de CLI
-  (`App.RunSilentAsync`, `App.xaml.cs`), que ya llamaba a esos dos directo sin pasar por la pantalla
-  ni por ningun metodo de `MainWindow.xaml.cs`. `btnExportHTML` (Consola) quedo oculto
-  (`Visibility="Collapsed"`) por falta de fuente de datos; `ExportHtmlReportAsync` se elimino sin
-  caller. `btnHomeOptimize` ahora navega a Tweaks (no a Optimizar). El banner de trial
-  (`bannerTrial`/`lblTrialText`/`btnTrialUpgrade`, `UpdateTrialBanner`) vivia anidado en `footerBar`
-  — se reubico en Home (nueva entrada de la app) en vez de perderse. El paso de seleccion de perfil
-  del `OnboardingDialog` (aplicaba `ApplyPreset`) se saco del wizard, que quedo en 3 pasos.
+- **Optimizar (clasico): ya NO es tab (corte 66).** Retirado completo: pantalla y code-behind
+  exclusivo eliminados. `OptimizationService.RunAsync`/`GetPreset` **NO se tocaron** — siguen
+  intactos como motor exclusivo del modo `-Silent` de CLI (`App.RunSilentAsync`, `App.xaml.cs`),
+  que ya llamaba a esos dos directo sin pasar por la pantalla ni por ningun metodo de
+  `MainWindow.xaml.cs`. Rastros vivos del retiro: `btnExportHTML` (Consola) quedo oculto
+  (`Visibility="Collapsed"`) por falta de fuente de datos, `btnHomeOptimize` navega a Tweaks, y
+  el `OnboardingDialog` quedo en 3 pasos (se le saco el paso de seleccion de perfil).
 
 ## Modulos implementados
-Ver `docs/PENDIENTES.md` (fases 0-6, todas completas salvo pendientes de producto/
-distribucion) y `docs/CHANGELOG.md` para el detalle de cada implementacion.
+Ver `docs/PENDIENTES.md` (modulos 1-3: rediseño UX/UI, nuevas funcionalidades y obligatorio para
+salir al mercado) y `docs/CHANGELOG.md` para el detalle de cada implementacion.
 
 ## Arranque de sesion
 1. Lee `CLAUDE.md` — reglas, stack
