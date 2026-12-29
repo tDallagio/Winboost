@@ -3,16 +3,19 @@
 ## Archivos del proyecto
 - `src-csharp/` — proyecto C#/.NET 8 WPF, unica version oficial y distribuida (ver
   "Convenciones C#" abajo)
+- `src-csharp/WinBoost/Services/` — logica sin UI (namespace `WinBoost.Services`); las ventanas y dialogos viven un nivel arriba
 - `version.json` — check de updates en GitHub
 - `Create-Icon.ps1` — genera `WinBoost.ico` (usado por el instalador y el `.csproj` C#)
 - `Gen-License.ps1` — emision de licencias (uso interno, NO trackeado en git)
 - `docs/PENDIENTES.md` — features pendientes con checkboxes
 - `docs/CHANGELOG.md` — historial completo de implementaciones
+- `docs/ARQUITECTURA_TWEAKS.md` — inventario y arquitectura del registro de tweaks (la seccion 7 es el estado real de hoy)
 - `legacy/` — version PowerShell descontinuada (jubilada en el corte 6.3). Sin soporte,
   no se desarrolla mas. Ver `legacy/README.md`. No tocar salvo pedido explicito del usuario.
 
 ## Stack
 - C# / .NET 8, WPF
+- Libreria de UI de terceros: **WPF-UI** `4.3.0` (paquete NuGet `WPF-UI`, unico del proyecto)
 - Nombre de la app: **WinBoost**
 
 ## Migracion a C# / WPF — COMPLETA (corte 6.3)

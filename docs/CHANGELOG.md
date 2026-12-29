@@ -5,6 +5,32 @@
 
 ---
 
+## Documentación: tres adiciones acotadas a CLAUDE.md (91_adiciones_claude_md.txt)
+
+De la lista de contenido no documentado que reportó el corte 90, se aprobaron tres ítems y se
+agregaron como una línea cada uno, sin crear secciones nuevas:
+
+- **`src-csharp/WinBoost/Services/`** en "Archivos del proyecto" — la carpeta no figuraba y su
+  ausencia ya había causado el uso de una ruta equivocada en un corte anterior. Se documenta la
+  carpeta y el criterio (lógica sin UI, namespace `WinBoost.Services`), **sin enumerar los
+  servicios individuales**: una lista de nombres de clase se desactualiza al primer corte que
+  agregue o renombre uno.
+- **`docs/ARQUITECTURA_TWEAKS.md`** en "Archivos del proyecto" — se cita varias veces en el cuerpo
+  del documento pero no estaba listado, así que el lector veía referencias a un archivo sin saber
+  dónde está.
+- **WPF-UI `4.3.0`** en "Stack" — la biblioteca de UI de terceros no figuraba. Versión leída del
+  `.csproj`; es el único paquete de UI del proyecto (los otros dos `PackageReference` son
+  `System.Management` y `System.ServiceProcess.ServiceController`, no son de UI).
+
+**Dejado afuera por decisión**, para no reabrir la discusión en cortes futuros: `spike/WpfUiSpike/`
+(código exploratorio, documentarlo invita a tratarlo como código vivo), `src-csharp/installer/WinBoost.iss`
+y el pubxml de publicación (detalle de build, ya cubierto por el procedimiento de release), y la
+segunda quick action de Home (detalle de implementación de una pantalla, no estructura del proyecto).
+
+Sin cambios de código, XAML ni scripts.
+
+---
+
 ## Documentación: sincronización completa de CLAUDE.md contra el código real (90_sync_completo_claude_md.txt)
 
 Primera pasada completa de sincronización sobre `CLAUDE.md` (el README ya la había recibido en el
