@@ -1,8 +1,9 @@
 ﻿<ui:FluentWindow x:Class="WinBoost.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-        Title="WinBoost" Width="1000" Height="720"
-        ResizeMode="CanMinimize"
+        Title="WinBoost" Width="1200" Height="720"
+        MinWidth="1200" MaxWidth="1200" MinHeight="720" MaxHeight="720"
+        ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource BrushAppBg}" FontFamily="Segoe UI"
         ExtendsContentIntoTitleBar="True">
@@ -761,7 +762,24 @@
     <!-- ShowMaximize saca el boton de maximizar de la barra; CanMaximize tapa el otro camino que
          queda con chrome custom: el doble click sobre la barra de titulo, que lo maneja la propia
          TitleBar de WPF-UI y no el sistema. El resto de los caminos (arrastre de bordes, Win+flecha
-         arriba) los bloquea ResizeMode="NoResize" a nivel de estilos de ventana de Windows. -->
+         arriba) los bloquea ResizeMode="NoResize" en la raiz de la ventana. Tiene que ser NoResize,
+         NO CanMinimize (prompt 92): FluentWindow aplica un WindowChrome propio que hace su PROPIO
+         hit-test de bordes segun ResizeBorderThickness, al margen de WS_THICKFRAME. Con CanMinimize
+         ese chrome queda en ResizeBorderThickness=4,4,4,4 y la ventana se estira de cualquier
+         borde/esquina aunque Windows ya no ofrezca el borde.
+         Medido en runtime sobre esta MISMA ventana (prompt 93, volcado temporal en SourceInitialized
+         /Loaded/Loaded+4s, ya removido): con NoResize el chrome efectivo queda en 0,0,0,0,
+         WS_THICKFRAME y WS_MAXIMIZEBOX apagados, y nada reescribe esos valores despues del Loaded.
+         NoResize tambien apaga WS_MINIMIZEBOX, pero minimizar NO se pierde: verificado contra la
+         ventana viva que WM_SYSCOMMAND/SC_MINIMIZE (el camino de la taskbar y de Win+flecha abajo)
+         y ShowWindow/SW_MINIMIZE la minimizan igual, y el boton de la TitleBar usa WindowState.
+         El clamp MinWidth/MaxWidth/MinHeight/MaxHeight de la raiz es refuerzo, no la solucion:
+         cubre el resize por codigo, que ningun estilo de ventana bloquea.
+         Prompt 94: nada de lo de arriba apaga el CURSOR de redimensionar. El barrido pixel por
+         pixel mostro que la ventana seguia devolviendo HTLEFT/HTTOP/HTBOTTOMRIGHT/... en los 2 px
+         exteriores de todo el perimetro, porque FluentWindow deja GlassFrameThickness en 1e-05 y
+         eso hace que WindowChromeWorker consulte DwmDefWindowProc antes que a su propio hit-test.
+         Lo apaga MainWindow.BlockResizeHitTest (code-behind), no algo de este XAML. -->
     <ui:TitleBar Grid.Row="0" Title="WinBoost" ShowMaximize="False" CanMaximize="False"/>
 
     <Grid Grid.Row="1">

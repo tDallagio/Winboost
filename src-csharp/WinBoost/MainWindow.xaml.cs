@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using WinBoost.Services;
 using AuditResult   = WinBoost.Services.AuditResult;
@@ -141,16 +142,74 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         _memStatus.dwLength = NativeMethods.MemoryStatusExSize;
         Loaded += OnLoaded;
         StateChanged += OnStateChanged;
+        // Se re-engancha en varios puntos a proposito -- ver AttachResizeHitTestHook.
+        SourceInitialized += (_, _) => AttachResizeHitTestHook();
+        ContentRendered   += (_, _) => Dispatcher.BeginInvoke(
+            new Action(AttachResizeHitTestHook), DispatcherPriority.ApplicationIdle);
+        Activated         += (_, _) => AttachResizeHitTestHook();
     }
 
-    // Ventana de tamano fijo: ResizeMode=CanMinimize ya saca WS_MAXIMIZEBOX y WS_THICKFRAME, lo
-    // que tapa los caminos de usuario (borde arrastrable, Win+flecha arriba, snap al borde
-    // superior, Maximizar del menu de sistema y del click derecho en la taskbar), y la TitleBar
-    // va con ShowMaximize/CanMaximize en False. Lo que NINGUNO de esos tapa es el maximizado por
-    // codigo: verificado que con CanMinimize un WindowState=Maximized (o un WM_SYSCOMMAND
-    // SC_MAXIMIZE) igual agranda la ventana a pantalla completa. Este guard es el cierre final:
-    // si algo la maximiza, vuelve a Normal. Solo mira Maximized, asi que no interfiere con
-    // minimizar.
+    // HwndSource invoca sus hooks del ULTIMO agregado al primero y corta en cuanto uno marca
+    // handled, asi que para ganarle al hook de WindowChromeWorker hay que engancharse DESPUES que
+    // el. Medido sobre esta ventana: enganchando solo en SourceInitialized -- y tambien solo en
+    // Loaded -- el barrido seguia dando HTLEFT/HTTOP/...; el chrome se engancha mas tarde que los
+    // dos. Recien re-enganchando despues del primer render (ContentRendered + un post a
+    // ApplicationIdle) el barrido pasa a dar HTCLIENT en todo el perimetro.
+    // Remove + Add es idempotente y barato, asi que ademas se repite en Activated: si WPF-UI
+    // vuelve a aplicar el chrome en algun momento (cambio de tema/backdrop), el nuestro se
+    // recoloca ultimo solo, sin depender de haber acertado un unico punto de enganche.
+    private void AttachResizeHitTestHook()
+    {
+        if (PresentationSource.FromVisual(this) is not HwndSource src) return;
+        src.RemoveHook(BlockResizeHitTest);
+        src.AddHook(BlockResizeHitTest);
+    }
+
+    // Prompt 94: el cursor de redimensionar seguia apareciendo en los 4 bordes y las 4 esquinas
+    // aunque ResizeMode fuera NoResize y el WindowChrome de FluentWindow tuviera
+    // ResizeBorderThickness=0,0,0,0. Causa medida sobre esta ventana viva: FluentWindow deja
+    // GlassFrameThickness en 1e-05 (no-default) para conservar el marco DWM, y con eso
+    // WindowChromeWorker consulta DwmDefWindowProc ANTES de su propio hit-test; DWM devuelve
+    // HTLEFT/HTTOP/HTBOTTOMRIGHT/... por su cuenta, sin mirar el ResizeBorderThickness del chrome.
+    // El barrido pixel por pixel dio codigos de resize en los 2 px exteriores de todo el perimetro
+    // (offsets -4 a +1 respecto del RECT), y HTCAPTION/HTCLOSE recien a partir del tercer pixel.
+    //
+    // Por que un hook y no algo declarativo: poner ResizeBorderThickness=0 es exactamente lo que ya
+    // habia y no alcanza. Lo unico declarativo que cortaria el mecanismo es GlassFrameThickness=0,
+    // que apaga la consulta a DWM pero tambien se lleva el marco/sombra de la ventana -- regresion
+    // visual a cambio de nada. El hook es quirurgico: convierte SOLO los 8 codigos de resize en
+    // HTCLIENT dentro de esa banda de 2 px y deja pasar todo lo demas (HTCAPTION, que es el arrastre
+    // desde la barra de titulo, y HTCLOSE/HTMINBUTTON, que son los botones de la ui:TitleBar).
+    private static IntPtr BlockResizeHitTest(
+        IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg != NativeMethods.WM_NCHITTEST) return IntPtr.Zero;
+        if (!NativeMethods.GetWindowRect(hwnd, out NativeMethods.RECT r)) return IntPtr.Zero;
+
+        // lParam trae el punto en coordenadas de pantalla: x en la palabra baja, y en la alta.
+        // Van con signo (monitores a la izquierda/arriba del primario dan negativos).
+        long lp = lParam.ToInt64();
+        int  x  = unchecked((short)(lp & 0xFFFF));
+        int  y  = unchecked((short)((lp >> 16) & 0xFFFF));
+
+        const int band = NativeMethods.ResizeHitTestBand;
+        bool enBorde = x < r.Left + band || x >= r.Right  - band
+                    || y < r.Top  + band || y >= r.Bottom - band;
+        if (!enBorde) return IntPtr.Zero;
+
+        handled = true;
+        return new IntPtr(NativeMethods.HTCLIENT);
+    }
+
+    // Ventana de tamano fijo: ResizeMode=NoResize (prompt 92; era CanMinimize, que dejaba el
+    // WindowChrome de FluentWindow con ResizeBorderThickness=4 y la ventana estirable de cualquier
+    // borde -- ver el comentario de la ui:TitleBar en el XAML) tapa los caminos de usuario (borde
+    // arrastrable, Win+flecha arriba, snap al borde superior, Maximizar del menu de sistema y del
+    // click derecho en la taskbar), y la TitleBar va con ShowMaximize/CanMaximize en False. Lo que
+    // NINGUNO de esos tapa es el maximizado por codigo. Este guard es el cierre final: si algo la
+    // maximiza, vuelve a Normal. Solo mira Maximized, asi que no interfiere con minimizar.
+    // Verificado en runtime contra esta ventana (prompt 93): con un WM_SYSCOMMAND SC_MAXIMIZE
+    // externo la ventana queda en 1200x720 y IsZoomed=false -- el guard hace su trabajo.
     private void OnStateChanged(object? sender, EventArgs e)
     {
         if (WindowState == WindowState.Maximized)

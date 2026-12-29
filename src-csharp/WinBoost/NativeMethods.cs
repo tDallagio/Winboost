@@ -78,7 +78,37 @@ internal static class NativeMethods
         SystemParametersInfo(SPI_SETMOUSE, 0, mouseParams, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
     }
 
+    // ── ventana / hit-test no cliente ─────────────────────────────────────────
+
+    // Prompt 94: FluentWindow deja GlassFrameThickness en un valor no-default (1e-05) para
+    // conservar el marco DWM, y eso hace que WindowChromeWorker consulte DwmDefWindowProc ANTES
+    // de su propio hit-test. DWM responde los codigos de borde por su cuenta, ignorando el
+    // ResizeBorderThickness=0 del chrome -- por eso el cursor de redimensionar seguia
+    // apareciendo aunque ResizeMode fuera NoResize. Medido sobre la ventana real: la banda que
+    // devuelve codigos de resize son los 2 px exteriores de todo el perimetro.
+    [DllImport("user32.dll")]
+    internal static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    internal const int WM_NCHITTEST = 0x0084;
+
+    internal const int HTCLIENT       = 1;
+    internal const int HTLEFT         = 10;
+    internal const int HTRIGHT        = 11;
+    internal const int HTTOP          = 12;
+    internal const int HTTOPLEFT      = 13;
+    internal const int HTTOPRIGHT     = 14;
+    internal const int HTBOTTOM       = 15;
+    internal const int HTBOTTOMLEFT   = 16;
+    internal const int HTBOTTOMRIGHT  = 17;
+
+    // Ancho de la banda de borde que DWM reporta como redimensionable, en px fisicos.
+    internal const int ResizeHitTestBand = 2;
+
     // ── structs ───────────────────────────────────────────────────────────────
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct RECT { public int Left, Top, Right, Bottom; }
+
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct FILETIME

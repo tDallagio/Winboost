@@ -5,6 +5,189 @@
 
 ---
 
+## Fix: el cursor de redimensionar en los bordes — el hit-test lo resolvía DWM, no el chrome (94_cursor_resize_bordes.txt)
+
+Tras el corte 93 la ventana ya no se redimensionaba (validado arrastrando), pero el cursor **seguía
+cambiando a la flecha doble** en los cuatro bordes y las cuatro esquinas. Se midió de nuevo sobre
+`MainWindow` en ejecución, esta vez **píxel por píxel** en la franja de 0 a 8 px desde cada borde
+(más 4 px hacia afuera), enviando `WM_NCHITTEST` a la propia ventana.
+
+### Corrección a la conclusión del corte 93
+
+La entrada del 93 dio el hit-test por limpio: midió `HTCLIENT` en los 8 puntos del perímetro. **Esa
+medición era incorrecta por el momento en que se tomó** — el barrido corría dentro del volcado de
+`Loaded`, con la ventana todavía sin `WS_VISIBLE`. Repetido después del primer render, el resultado
+es el opuesto:
+
+```
+IZQUIERDO  offsets -4..+1 : HTLEFT          +2 en adelante : HTCLIENT
+DERECHO    offsets -4..+1 : HTRIGHT         +2 en adelante : HTCLIENT
+SUPERIOR   offsets -4..+1 : HTTOP           +2 en adelante : HTCAPTION
+INFERIOR   offsets -4..+1 : HTBOTTOM        +2 en adelante : HTCLIENT
+esquinas   offsets -4..+1 : HTTOPLEFT / HTTOPRIGHT / HTBOTTOMLEFT / HTBOTTOMRIGHT
+```
+
+Es decir **hipótesis A**: el hit-test sí reportaba bordes, y lo único que impedía el redimensionado
+era el clamp `MinWidth`/`MaxWidth`/`MinHeight`/`MaxHeight` devolviendo la ventana a su tamaño. El
+bloqueo era frágil: neutralizaba el resultado sin apagar el mecanismo.
+
+### Causa raíz
+
+`ResizeMode="NoResize"` deja el `WindowChrome` de `FluentWindow` en `ResizeBorderThickness=0,0,0,0`
+—confirmado en la medición— pero eso **no es lo que responde**. `FluentWindow` deja
+`GlassFrameThickness` en `1e-05` (valor no-default, para conservar el marco DWM), y con eso
+`WindowChromeWorker` consulta **`DwmDefWindowProc` ANTES** de su propio hit-test. DWM devuelve los
+códigos de borde por su cuenta, ignorando el `ResizeBorderThickness` del chrome. La banda que DWM
+reporta son los **2 px exteriores** de todo el perímetro.
+
+### Arreglo
+
+`MainWindow.BlockResizeHitTest`: hook de `WM_NCHITTEST` vía `HwndSource` que convierte a `HTCLIENT`
+únicamente los 8 códigos de resize dentro de esa banda de 2 px, y deja pasar todo lo demás —
+`HTCAPTION` (arrastre desde la barra de título) y `HTCLOSE`/`HTMINBUTTON` (botones de la
+`ui:TitleBar`). P/Invoke (`GetWindowRect`, `RECT`) y constantes `HT*` en `NativeMethods`.
+
+No se eligió la vía declarativa porque **ya estaba y no alcanza**: `ResizeBorderThickness="0"` es
+exactamente el valor actual. Lo único declarativo que cortaría el mecanismo es
+`GlassFrameThickness="0"`, que apaga la consulta a DWM pero también se lleva el marco y la sombra de
+la ventana — regresión visual a cambio de nada.
+
+**Detalle no obvio del enganche:** `HwndSource` invoca sus hooks del último agregado al primero y
+corta en cuanto uno marca `handled`. `WindowChromeWorker` se engancha más tarde que
+`SourceInitialized` **y que `Loaded`** (ambos medidos: con el hook ahí, el barrido seguía dando
+`HTLEFT`/`HTTOP`). El hook se re-engancha (`RemoveHook` + `AddHook`, idempotente) después del primer
+render y en cada `Activated`, para quedar siempre último en la lista sin depender de acertar un único
+punto.
+
+Medición posterior al arreglo, sin ayuda artificial: **`HTCLIENT` en los 8 lados y esquinas a lo
+largo de toda la franja**, con `HTCAPTION` intacto a partir del tercer píxel del borde superior y
+`HTCLOSE` intacto en el ángulo superior derecho.
+
+### Clamp de tamaño: se conserva
+
+Decisión explícita, no inercia: el clamp pasa de ser *el* bloqueo a ser refuerzo contra el
+redimensionado **por código** (una asignación a `Width`/`Height`), que ni los estilos de ventana ni
+el hit-test cubren — el mismo rol que cumple el guard `OnStateChanged` para el maximizado. La prueba
+de quitarlo temporalmente **no se corrió**: exigía arrastrar la ventana, y la tabla previa al arreglo
+ya demuestra la hipótesis A sin necesidad de ella.
+
+### Origen del clamp
+
+`git log`/`git blame` no lo atribuyen: **no está en `HEAD`** (allí la raíz todavía dice
+`Width="1000"` y no hay `Min*`/`Max*`). Es un cambio del árbol de trabajo sin commitear, entrado
+junto con los cambios sin commitear de los cortes 92/93. Se deja constancia, no se toca.
+
+`dotnet build`: 0 errores, 0 advertencias. Sin publicar. **El resultado no se declara validado**: la
+prueba es de Tomy — que el cursor no cambie en ningún borde ni esquina, que la ventana siga sin
+redimensionarse, y que el arrastre desde la barra de título, minimizar y cerrar sigan andando.
+
+---
+
+## Diagnóstico en runtime del bloqueo de resize + clamp Min/Max en la raíz (93_diagnostico_runtime_bloqueo_resize.txt)
+
+Se reportó que, pese al corte 92, la ventana se seguía estirando. Este corte re-hizo el diagnóstico
+**midiendo sobre `MainWindow` en ejecución**, no sobre una ventana sintética — la instrumentación
+(volcado de `ResizeMode`, `WindowChrome` efectivo, estilos Win32 y propiedades de la `ui:TitleBar`,
+más un `WM_NCHITTEST` contra los 4 bordes y las 4 esquinas) se agregó de forma temporal y **se removió
+al cerrar el corte**.
+
+### Corrección a la entrada del corte 92
+
+La entrada del 92 sigue siendo válida en su mecanismo (el `WindowChrome` de `FluentWindow` hace su
+propio hit-test según `ResizeBorderThickness`, y `CanMinimize` lo dejaba en `4,4,4,4`), pero se apoyó
+en un proyecto de prueba descartable, que **no es evidencia de que el arreglo funcione en la app
+real**. Dos afirmaciones suyas quedan corregidas acá:
+
+- Decía que no había `MinWidth`/`MaxWidth`/`MinHeight`/`MaxHeight` a nivel de ventana. Ya no aplica:
+  este corte los agregó (abajo).
+- Daba el bloqueo por resuelto sobre medición sintética. La validación real sigue siendo de Tomy.
+
+### Estado medido sobre la ventana real
+
+Con el código actual, el volcado sobre `MainWindow` viva dio, en `SourceInitialized`, `Loaded` y
+`ContentRendered` por igual, y sin que nada lo reescriba después:
+
+- `ResizeMode = NoResize`, `WindowStyle = SingleBorderWindow`, `SizeToContent = Manual`.
+- `WindowChrome` efectivo con `ResizeBorderThickness = 0,0,0,0`.
+- `GWL_STYLE` con **`WS_THICKFRAME` apagado** y `WS_MAXIMIZEBOX` apagado.
+- `WM_NCHITTEST` sobre los 4 bordes y las 4 esquinas devuelve **`HTCLIENT` en los 8 puntos** — la
+  ventana no reporta ninguna zona de redimensionado a Windows.
+
+### Clamp `MinWidth`/`MaxWidth`/`MinHeight`/`MaxHeight` en la raíz
+
+La raíz del `ui:FluentWindow` lleva ahora `MinWidth="1200" MaxWidth="1200" MinHeight="720"
+MaxHeight="720"`. Es **refuerzo, no la solución**: los estilos de ventana y el chrome ya tapan los
+caminos de usuario; el clamp cubre el redimensionado **por código**, que ningún estilo de ventana
+bloquea — el mismo hueco que el guard `OnStateChanged` cubre para el maximizado.
+
+### Minimizar bajo `NoResize`
+
+`NoResize` apaga `WS_MINIMIZEBOX` (confirmado en el volcado). Verificado contra la ventana viva que
+minimizar **no se pierde**: el botón de la `ui:TitleBar` usa `WindowState`, y `WM_SYSCOMMAND`/
+`SC_MINIMIZE` —el camino de la barra de tareas y de `Win`+flecha abajo— y `ShowWindow`/`SW_MINIMIZE`
+la minimizan igual. Queda documentado en el comentario de la `ui:TitleBar` del XAML.
+
+### Binarios
+
+`dotnet build` (Debug) produce `src-csharp/WinBoost/bin/Debug/net8.0-windows/WinBoost.exe`. Al
+diagnosticar se encontraron tres binarios **anteriores** al cambio del corte 92 que pueden
+confundirse con él: `bin/publish/win-x64/`, `bin/Release/net8.0-windows/win-x64/` y la instalación en
+`C:\Program Files\WinBoost\`. Discriminador rápido: los tres abren a **1000 px de ancho**; el build
+con el cambio abre a **1200**.
+
+`dotnet build`: 0 errores, 0 advertencias. Sin publicar. El bloqueo **no se declara funcionando**: la
+validación válida es probar los cuatro bordes, las cuatro esquinas, el doble clic en la barra de
+título, `Win`+flechas y el arrastre contra el borde de la pantalla.
+
+---
+
+## Ventana principal: ancho a 1200 y bloqueo real del redimensionado (92_ventana_ancho_1200_y_bloqueo_resize.txt)
+
+### Ancho 1000 → 1200, alto sin tocar
+
+`MainWindow.xaml`, raíz del `ui:FluentWindow`: `Width` pasa de `1000` a `1200`. **El alto se mantiene
+en `720` a propósito** — ya es ajustado para pantallas de 1366x768, que siguen siendo comunes en el
+público objetivo; subirlo dejaría la ventana sin entrar (ver el ítem de compatibilidad con escala DPI
+en `docs/PENDIENTES.md`). No hay `MinWidth`/`MaxWidth`/`MinHeight`/`MaxHeight` a nivel de ventana ni
+asignaciones a `Width`/`Height` en runtime, así que no hubo conflicto que resolver.
+
+### Causa raíz del redimensionado: el `WindowChrome` de `FluentWindow`, no `ResizeMode`
+
+La ventana ya tenía `ResizeMode="CanMinimize"` y aun así se estiraba de cualquier borde. Se midió el
+comportamiento real de WPF-UI 4.3.0 con un proyecto de prueba descartable (fuera del repo), no se
+dedujo del código:
+
+- Con `CanMinimize`, Windows hace lo esperado: `WS_THICKFRAME` y `WS_MAXIMIZEBOX` quedan **apagados**.
+- Pero `FluentWindow` aplica un `WindowChrome` propio que hace **su propio hit-test de bordes** según
+  `ResizeBorderThickness`, al margen de los estilos de ventana de Windows. Con `CanMinimize` ese
+  valor queda en **`4,4,4,4`** → el chrome devuelve códigos de resize en una banda de 4 px de todo el
+  perímetro y la ventana se arrastra de cualquier borde o esquina.
+- Con `ResizeMode="NoResize"` el mismo chrome queda en **`0,0,0,0`** → no hay hit-test de resize.
+
+**Fix aplicado** (declarativo, una propiedad): `ResizeMode="CanMinimize"` → `ResizeMode="NoResize"`.
+
+Efecto colateral verificado antes de aplicarlo: `NoResize` también apaga `WS_MINIMIZEBOX`. Se
+comprobó ejecutando el `TemplateButtonCommand(Minimize)` de la `ui:TitleBar` —el mismo camino que
+dispara el botón real— que **minimizar sigue funcionando** bajo `NoResize` (usa `WindowState`, no el
+bit de estilo). Sin regresión.
+
+El guard `OnStateChanged` del code-behind **no se tocó**: sigue cubriendo el único camino que ni
+`NoResize` ni la `TitleBar` tapan, que es el maximizado por código. Se actualizaron los comentarios
+del XAML y del code-behind, que describían el mecanismo viejo (uno de ellos ya decía `NoResize`
+cuando la raíz tenía `CanMinimize`).
+
+### Layout tras el ensanchado — relevado, NO tocado
+
+Los +200 px caen enteros en la columna de contenido (la sidebar es fija de 168 px). Se listaron en el
+chat los elementos que no los aprovechan —los dos overlays de tamaño fijo (Consola 700x560, System
+Info 760x520), los `ComboBox` de ancho fijo de Ajustes/Herramientas/DNS, y las cabeceras de lista de
+Herramientas/Arranque/Bloatware/Historial, donde todo el ancho extra cae en una sola columna `*`—
+sin modificarlos: el ajuste fino se decide viendo la app corriendo, no leyendo el XAML.
+
+`dotnet build`: 0 errores, 0 advertencias. Sin publicar — Tomy valida a ojo sobre el .exe publicado.
+
+---
+
 ## Documentación: tres adiciones acotadas a CLAUDE.md (91_adiciones_claude_md.txt)
 
 De la lista de contenido no documentado que reportó el corte 90, se aprobaron tres ítems y se
