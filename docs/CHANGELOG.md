@@ -5,6 +5,229 @@
 
 ---
 
+## Home: unidad del porcentaje, jerarquia e indicador de estado en RED, y barra de uso en DISCO (100_home_correcciones_unidad_network_disco.txt)
+
+Tres correcciones detectadas al validar Home sobre la app corriendo. Ninguna toca la capa de datos:
+los tres valores que se usan ya se calculaban.
+
+### Unidad del porcentaje en CPU / RAM / GPU
+
+Las tres cards suman `% de uso` en tono atenuado **dentro de la fila horizontal del titulo**, que ya
+existia: asi la aclaracion no cuesta ni un pixel de alto. Se descarto ponerla debajo del numero
+porque el donut de 90 px no tiene aire libre adentro y hacerlo obligaba a crecer la card. Mismo
+tratamiento y misma ubicacion en las tres, para que se lea como patron.
+
+**GPU sin dato**: la aclaracion se **oculta** cuando `ReadGpuPct` devuelve -1 y el donut muestra
+"N/D" — si no, estaria aclarando la unidad de un porcentaje que no existe. Al vivir en una fila
+horizontal, ocultarla no mueve el layout.
+
+### Card de RED: encabezado, jerarquia e indicador de estado
+
+- **Encabezado**: la etiqueta pasa de "DNS" a **"NETWORK"**, con el mismo estilo de etiqueta chica
+  en mayusculas de "TWEAKS APLICADOS" y "DISCO DEL SISTEMA", y ahora nombra la pantalla a la que
+  navega el bloque.
+- **Jerarquia**: "DNS" baja a prefijo atenuado (11 px) y el valor queda como elemento destacado
+  (15 px, era 17), todo en una sola linea. Los textos de los cuatro estados son los mismos del
+  corte 97, sin reescribir: solo se les saco el "DNS" que ahora es prefijo.
+- **Indicador de estado**: un punto de 8 px a la izquierda, con color derivado del estado REAL que
+  devuelve `DnsPresetService.ReadStatusAsync` — verde con preset de WinBoost aplicado, neutro
+  atenuado en automatico y personalizado, y el tono mas tenue del tema sin adaptadores.
+
+**Pulso, y su apagado.** Solo el estado verde pulsa: `DoubleAnimation` de opacidad 1.0 -> 0.35 con
+`AutoReverse` (2 s por ciclo) y easing sinusoidal, sobre el `Ellipse`; sin efectos, sombras ni blur.
+Una animacion permanente mantiene despierto el hilo de render de WPF, y en una app de optimizacion
+eso no puede quedar corriendo porque si, asi que se apaga en dos condiciones: cuando el estado deja
+de ser verde, **y cuando Home deja de ser la pestaña visible** — `UpdateDnsPulse` se evalua en cada
+cambio de pestaña, no solo al entrar. Dos flags separados (`_dnsPulseWanted` / `_dnsPulseRunning`)
+evitan reiniciar la animacion en cada refresco.
+
+### Bloque de DISCO DEL SISTEMA: barra de ocupacion
+
+Barra horizontal **continua** (lo segmentado queda reservado para las cards de Salud, donde
+representa checks discretos), con el mismo patron de dos `ColumnDefinition` star que la barra del
+bloque de TWEAKS, altura de 6 px y esquinas redondeadas. El porcentaje sale de
+`Metrics.SysDiskUsagePct`, que el ciclo **ya calculaba** y que habia quedado sin consumidor al
+retirarse la card de DISCO del monitoreo en el corte 98: no se agrego ningun calculo ni consulta.
+Al lado de la barra, el porcentaje en texto con numeros tabulares.
+
+Umbrales pensados para un disco de **sistema**, donde Windows necesita margen libre para paginacion,
+actualizaciones y puntos de restauracion: **menos de 80 % acento**, **80-89 % ambar**,
+**90 % o mas rojo**. La porcion libre queda en el neutro que ya usan las barras del tema.
+
+### Presupuesto vertical
+
+Sin cambios: 652 utiles = header 71 + monitoreo 130 + franja inferior 451. La franja de monitoreo no
+crecio (la aclaracion entro en una fila que ya existia) y los bloques de la columna derecha siguen
+en 147,7 px cada uno — RED queda en ~125 px de contenido (bajo unos 3 px, por el valor mas chico) y
+DISCO en ~127. Ninguno se corta.
+
+`dotnet build`: 0 errores, 0 advertencias. Sin publicar.
+
+---
+
+## Home: graficos de uso de fondo en CPU/RAM/GPU y trafico de red en la card de RED (99_graficos_fondo_monitoreo_y_red.txt)
+
+### Buffer historico
+
+`MetricHistory`: buffer circular de **60 muestras** por metrica (CPU, RAM, GPU, bajada y subida de
+red), alimentado desde el tick de 1 s que ya existia. Son ~480 bytes por serie. **No se reinicia al
+cambiar de pestaña** — el timer corre desde el arranque en todas, asi que al entrar a Home suele
+haber historia. Con el buffer parcialmente lleno el grafico dibuja **solo lo que hay**, con paso fijo
+por muestra y anclado a la derecha: no rellena con ceros ni estira. Con menos de 2 muestras no
+dibuja nada. Un `-1` de GPU (metrica no disponible) **no entra al buffer como cero**: esa card queda
+sin grafico y conserva el estado vacio del corte 97.
+
+### Graficos de fondo (CPU / RAM / GPU)
+
+Grafico de area con linea superior en la **mitad derecha** de cada card, hasta el borde. Va dentro de
+un `Canvas`, que reporta tamaño deseado (0,0): los `Path` no participan de la medicion y **el alto de
+las cards no cambio**. Desvanecido horizontal por `OpacityMask` (nulo donde arranca, pleno en el
+borde derecho) y vertical por el degradado del relleno (denso abajo, transparente arriba). Acento
+`#00C8FF`, relleno con alfa `0x33` en la base y linea con alfa `0x66`. **Escala fija 0-100%**: son
+porcentajes, auto-escalarlos haria que un 3% de uso se viera como un pico enorme.
+
+### Card de RED: trafico y velocidades (unico dato nuevo del corte)
+
+Bytes enviados y recibidos por segundo, por **delta** de los contadores acumulados entre ticks via
+`System.Net.NetworkInformation` (`GetIPStatistics`) — **no por WMI**: el ciclo de 1 s no hacia
+consultas WMI y sigue sin hacerlas. Se suman todos los adaptadores `OperationalStatus.Up`
+descartando `Loopback` y `Tunnel`; con Wi-Fi y Ethernet activos a la vez el numero es el agregado.
+Salvedad conocida: adaptadores virtuales que esten Up (Hyper-V, VirtualBox, VPN) tambien entran.
+Primer tick: solo se toma la linea base, no se inventa un valor ni se mete un cero. Un delta
+negativo (contador reiniciado por reconexion) descarta la muestra. Sin adaptadores activos: sin
+grafico y con un texto explicito, coherente con el estado `SinAdaptadores` del bloque de DNS.
+
+Dos series superpuestas con el mismo tratamiento de desvanecido: **recepcion** en acento, dibujada
+primero por ser la de magnitud tipica mayor, y **envio** en gris neutro del tema encima, para que la
+chica no quede tapada. Escala **auto al maximo de la ventana visible con piso de 128 KB/s (~1 Mbps)**:
+sin piso, en reposo unos pocos KB/s se amplifican hasta llenar la card y parecen actividad intensa.
+Debajo de la descripcion del preset, una fila con las dos velocidades (Bajada / Subida) en Kbps o
+Mbps segun magnitud, con numeros tabulares y un punto del color de su serie.
+
+Presupuesto vertical recalculado con el bloque de RED ya crecido: no cambia nada de lo anterior
+(652 utiles = header 71 + monitoreo 130 + franja inferior 451; cada bloque de la columna derecha
+147,7) y el contenido del bloque de RED queda en ~128 px, con aire de sobra.
+
+### Rendimiento
+
+Por tick se construyen solo dos `StreamGeometry` por serie (area y linea), ambas congeladas. Se
+reutilizan el `Canvas` y los `Path` del XAML, el pincel de linea (congelado, creado una vez), la
+lista de puntos (se limpia, no se realoca) y el pincel de relleno, que solo se rearma si cambia el
+alto del host — en la practica, una sola vez. El degradado de relleno usa `MappingMode` absoluto: si
+fuera relativo al bounding box del `Path` se reescalaria en cada tick segun el maximo dibujado y el
+fondo "respiraria".
+
+`dotnet build`: 0 errores, 0 advertencias. Sin publicar.
+
+---
+
+## Home: las barras de Salud pasan al color de identidad y se retira la card de DISCO del monitoreo (98_home_color_barras_y_retiro_disco.txt)
+
+Dos correcciones sobre el rediseño del corte 97, detectadas al validar la pantalla real.
+
+### Barras de Salud: color de identidad, no de estado
+
+Rendimiento y Privacidad se veían del mismo ámbar. **Causa confirmada contra el código**: el corte
+97 pintaba los segmentos con `complete ? completeColor : BrushYellow`, el mismo pincel que el badge
+de estado — cualquier categoría en "REVISAR" salía ámbar, y como Privacidad tiene el ámbar *como*
+color de identidad, las dos quedaban idénticas.
+
+Los segmentos encendidos pasan a usar **siempre** el color de identidad de la categoría. No hizo
+falta introducir ningún pincel nuevo: `completeColor`, el argumento que `SetHealthCard` ya recibía
+por categoría, **es** ese color. Queda: Rendimiento verde `#22C55E`, Privacidad ámbar `#F59E0B`,
+Red cyan `#00C8FF`, Servicios violeta `#A855F7` — los cuatro distinguibles entre sí, y cada barra
+coincide con el ícono y el tinte de su propia card.
+
+Reparto de responsabilidades resultante: **la barra comunica cantidad e identidad; el badge
+OPTIMO/REVISAR comunica estado**. El badge no se tocó.
+
+### Card de DISCO retirada de la franja de monitoreo
+
+La franja vuelve a tener **tres** cards (CPU, RAM, GPU). La de DISCO duplicaba el bloque "DISCO DEL
+SISTEMA" de la columna derecha y le quitaba ancho a las tres que importan.
+
+- **Solo se eliminaron los elementos visuales** de esa card (`trackDisk`, `arcDisk`, `segDisk`,
+  `lblGaugeDisk`, `lblHomeDiskModel`, `lblHomeDiskDetail`) y sus dos consumidores en el
+  code-behind. La **lectura de datos no se tocó**: `ReadMetrics` sigue calculando
+  `SysDiskFreeGb`/`SysDiskTotalGb` con el mismo `DriveInfo` de siempre, y el campo
+  `_homeDiskTypeText` se conserva porque lo consume el bloque de la columna derecha, que quedó
+  intacto y sigue mostrando libre / total y tipo de unidad.
+- **El alto de la franja no cambió** (114 + 16). El ancho liberado se reparte entre las tres cards
+  restantes, no se gastó en volver a hacerlas altas: el presupuesto vertical del corte 97 se
+  mantiene sin tocar (652 útiles = header 71 + monitoreo 130 + franja inferior 451).
+- Cada card pasa de ~237 a ~320 px de ancho, lo que casi duplica el espacio del bloque de texto
+  (de ~107 a ~190 px). El truncado de los modelos de CPU y GPU es por `TextTrimming` sobre una
+  columna `*`, sin `MaxWidth` fijo, así que se afloja solo; el tooltip con el nombre completo se
+  mantiene.
+
+`dotnet build`: 0 errores, 0 advertencias. Sin publicar.
+
+---
+
+## Rediseño de Home: cuatro cards de monitoreo, Salud con barra segmentada y columna derecha de tres bloques (97_rediseno_home_layout.txt)
+
+Reacomodo del layout de Home para aprovechar los 1200x720 fijos. Solo se usan datos que ya existían
+en el código (relevados en el corte 96); no se agregó ninguna consulta al ciclo de refresco de 1 s.
+
+### Presupuesto vertical
+
+720 de ventana − 32 de `ui:TitleBar` = 688 de área de contenido; − 18+18 del margen del Grid de Home
+= **652 útiles**. Header 71 · monitoreo 130 · cuadrante inferior **451**. Antes el monitoreo se
+llevaba 179, así que la franja inferior gana **49 px**.
+
+### Header
+
+Se eliminó **"Optimizar ahora"** (`btnHomeOptimize`): el tab Optimizar clásico ya no existe y el
+botón solo navegaba a Tweaks, alcanzable desde el sidebar y ahora desde la columna derecha. Quedan
+"Punto de restauracion" y "System Info".
+
+### Franja de monitoreo: 3 cards verticales → 4 horizontales
+
+CPU / RAM / GPU / **DISCO** (nueva). Cada card: donut de 90 px (era 96) a la izquierda y bloque de
+texto a la derecha — 114 px de alto contra los 163 anteriores. Modelo de CPU y de GPU con
+`TextTrimming` y el nombre completo en tooltip. Los datos de disco salen del `DriveInfo` que
+`ReadMetrics` **ya consultaba** para el porcentaje y que hasta ahora no se mostraba en ningún lado;
+núcleos/hilos y VRAM vienen de `ExtendedSystemInfo`, que pasó a pedirse una vez en background al
+arrancar en vez de solo al abrir el overlay System Info (mismo caché, sin consulta duplicada).
+
+**Estado vacío de la GPU**: `SetGaugeArc` recibe el `Ellipse` del track y, cuando `ReadGpuPct`
+devuelve −1, apaga el donut (track a `BrushCtrl`), escribe **"N/D"** en gris y la línea de detalle
+pasa a "… GB VRAM - uso no disponible en este equipo". Modelo y VRAM se siguen mostrando.
+
+### Cards de Salud
+
+Cada una suma el glifo de su categoría a 140 px como marca de agua (opacidad 0.07, anclado abajo a
+la derecha, recortado por el borde) y una **barra segmentada** bajo la fracción, con tantos
+segmentos como checks reales tenga la categoría. El glifo va dentro de un `Canvas`, que reporta
+tamaño deseado (0,0): un `TextBlock` de 140 px no participa de la medición y **la altura de la card
+no cambia**. Los segmentos encendidos usan el mismo pincel que el badge de estado.
+
+### Columna derecha: 1 card → 3 bloques
+
+Reemplaza a "TWEAKS ACTIVOS AHORA", que era una columna alta con un solo número:
+
+- **TWEAKS** — aplicados sobre el total, con barra de progreso **continua** (27 segmentos darían
+  tiras de ~8 px ilegibles; lo segmentado quedó para Salud, que tiene 3-6 checks).
+- **RED** — preset DNS activo, con texto propio para los cuatro estados de `DnsState`. Se relee en
+  cada entrada a Home.
+- **DISCO** — libre / total y tipo de unidad, de los mismos datos de la franja de monitoreo.
+
+Los tres son clickeables y navegan con el mismo `SetActiveNav` del sidebar (Tweaks / Network /
+Limpieza). Con eso el botón **"Ver tweaks"** (`btnHomeViewTweaks`) sobraba y se eliminó.
+
+### Diferido, no resuelto acá
+
+- **Sparkline de los últimos 60 s** en las cards de monitoreo: viable (el buffer no cuesta nada, los
+  valores ya se calculan cada segundo) pero va en un corte aparte. El layout quedó preparado: el
+  bloque de texto va centrado contra el donut, así que sumar una franja baja no obliga a rehacerlo.
+- **La incoherencia entre los contadores de Salud (17 checks) y los de Tweaks (27)**, y la ausencia
+  de una card de Salud para la categoría "Sistema y Rendimiento": decisión de producto pendiente. No
+  se resolvió ni se disimuló.
+
+`dotnet build`: 0 errores, 0 advertencias. Sin publicar — Tomy valida la pantalla a ojo.
+
+---
+
 ## Documentación: el bloqueo de resize queda registrado como dependencia de WPF-UI (95_nota_hooks_y_auditoria_arbol.txt)
 
 Corte de solo documentación, para cerrar los cortes 92-94 antes de commitear.

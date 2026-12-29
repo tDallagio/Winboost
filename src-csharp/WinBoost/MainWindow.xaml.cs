@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Net.NetworkInformation;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using WinBoost.Services;
@@ -19,6 +20,34 @@ namespace WinBoost;
 public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 {
     private readonly DispatcherTimer _monitorTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+
+    // ── Historial para los graficos de fondo de Home (prompt 99) ──────────────────────────────
+    // 60 muestras por metrica = 60 s de historia con el tick de 1 s que ya existia. Son ~480 bytes
+    // por serie: el corte 96 ya habia confirmado que el costo es despreciable y que los valores
+    // se venian calculando y descartando. Los buffers NO se reinician al cambiar de pestaña -- el
+    // timer corre desde el arranque en todas, asi que al entrar a Home suele haber historia.
+    private const int    HistoryCapacity    = 60;
+    // Piso de la auto-escala del grafico de red, en bytes/s. Sin piso, con la red en reposo unos
+    // pocos KB/s se amplifican hasta llenar la card y parecen actividad intensa. 128 KB/s (~1 Mbps)
+    // deja el reposo como una linea plana y solo empieza a escalar con trafico real.
+    private const double NetScaleFloorBytes = 128 * 1024;
+
+    private readonly MetricHistory _histCpu     = new();
+    private readonly MetricHistory _histRam     = new();
+    private readonly MetricHistory _histGpu     = new();
+    private readonly MetricHistory _histNetDown = new();
+    private readonly MetricHistory _histNetUp   = new();
+
+    private readonly AreaChart _chartCpuArea;
+    private readonly AreaChart _chartRamArea;
+    private readonly AreaChart _chartGpuArea;
+    private readonly AreaChart _chartNetDownArea;
+    private readonly AreaChart _chartNetUpArea;
+
+    // Contadores acumulados del tick anterior. -1 = todavia sin linea base (primer tick, o
+    // adaptadores caidos). Solo los toca ReadNetThroughput, que corre dentro del Task.Run de
+    // ReadMetrics -- mismo criterio que _prevIdle/_prevKernel/_prevUser del calculo de CPU.
+    private long _netPrevRx = -1, _netPrevTx = -1;
 
     private long _prevIdle, _prevKernel, _prevUser;
     private bool _firstCpuRead = true;
@@ -68,6 +97,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     // Info de componentes (tab Info): cache de la info extendida (WMI) leida una vez
     private ExtendedSystemInfo? _extendedInfo;
+
+    // Prompt 97: textos derivados de datos cacheados (no se recalculan en el tick de 1 s).
+    // _homeGpuVramText lo necesita OnMonitorTick para recomponer la linea de la GPU cuando el %
+    // no esta disponible; _homeDiskTypeText es el tipo de unidad, que se resuelve una sola vez.
+    private string? _homeGpuVramText;
+    private string  _homeDiskTypeText = "";
+
+    // Prompt 100: estado del pulso del punto de DNS. _dnsPulseWanted lo fija el estado leido;
+    // _dnsPulseRunning es lo que esta corriendo de verdad, para no reiniciar la animacion en cada
+    // refresco ni dejarla viva fuera de Home.
+    private bool _dnsPulseWanted, _dnsPulseRunning;
 
     // Estado del Driver Store (seccion Limpieza desde el prompt 75; antes en Herramientas).
     // _tuningLoaded/_tuningSyncing (6.1, los 3 toggles de la ex pestana Tuning Avanzado) se
@@ -139,6 +179,17 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     public MainWindow()
     {
         InitializeComponent();
+
+        // Prompt 99: los graficos de fondo se arman una sola vez. Los colores salen de los recursos
+        // existentes (AccentColor de App.xaml, BrushFgMuted del tema), no de literales nuevos.
+        var accent = (Color)FindResource("AccentColor");
+        var neutro = ((SolidColorBrush)FindResource("BrushFgMuted")).Color;
+        _chartCpuArea     = new AreaChart(chartCpu, chartCpuFill, chartCpuLine, accent);
+        _chartRamArea     = new AreaChart(chartRam, chartRamFill, chartRamLine, accent);
+        _chartGpuArea     = new AreaChart(chartGpu, chartGpuFill, chartGpuLine, accent);
+        _chartNetDownArea = new AreaChart(chartNet, chartNetDownFill, chartNetDownLine, accent);
+        _chartNetUpArea   = new AreaChart(chartNet, chartNetUpFill,   chartNetUpLine,   neutro);
+
         _memStatus.dwLength = NativeMethods.MemoryStatusExSize;
         Loaded += OnLoaded;
         StateChanged += OnStateChanged;
@@ -307,12 +358,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // un boton propio.
         btnRunTrim.Click += async (_, _) => await RunTrimAsync();
 
-        // Home (fix 30): botones de bienvenida + card de tweaks activos (prompt 62).
+        // Home (fix 30): botones de bienvenida + bloques de la columna derecha (prompt 97).
         btnHomeSysInfo.Click     += (_, _) => OpenSystemInfoOverlay();
-        // Prompt 66: el tab Optimizar clasico se retiro -- btnHomeOptimize ahora lleva a Tweaks
-        // (antes SetActiveNav(0), el indice viejo del tab clasico).
-        btnHomeOptimize.Click    += (_, _) => SetActiveNav(7);
-        btnHomeViewTweaks.Click += (_, _) => SetActiveNav(7); // Tweaks (prompt 62, era 8; prompt 66 lo corrio a 7)
+        // Prompt 97: "Optimizar ahora" (btnHomeOptimize) y "Ver tweaks" (btnHomeViewTweaks) se
+        // eliminaron del XAML -- los dos navegaban a Tweaks y quedaron cubiertos por el bloque
+        // clickeable de la columna derecha. Cada bloque navega con el MISMO SetActiveNav que usa
+        // el sidebar, no con un mecanismo propio.
+        cardHomeTweaks.MouseLeftButtonUp += (_, _) => SetActiveNav(7); // Tweaks
+        cardHomeRed.MouseLeftButtonUp    += (_, _) => SetActiveNav(8); // Network
+        cardHomeDisco.MouseLeftButtonUp  += (_, _) => SetActiveNav(9); // Limpieza
         // Fase C, Paso 5: QuickActionDefinition "RestorePoint" -- resultado via ShowToast, mismo
         // mecanismo que ya usa Home para el resumen post-optimizacion (no una card dedicada).
         btnHomeRestorePoint.Click += async (_, _) =>
@@ -699,28 +753,140 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         var data = await Task.Run(ReadMetrics);
 
-        SetGaugeArc(arcCpu, segCpu, lblGaugeCpu, data.CpuPct, available: true);
+        SetGaugeArc(arcCpu, segCpu, lblGaugeCpu, data.CpuPct, available: true, track: trackCpu);
 
         double ramPct = data.RamTotalGb > 0 ? data.RamUsedGb / data.RamTotalGb * 100.0 : 0;
-        SetGaugeArc(arcRam, segRam, lblGaugeRam, ramPct, available: true);
+        SetGaugeArc(arcRam, segRam, lblGaugeRam, ramPct, available: true, track: trackRam);
 
         // GPU: best-effort (Windows no lo expone tan limpio como CPU/RAM). -1 = no disponible.
-        SetGaugeArc(arcGpu, segGpu, lblGaugeGpu, data.GpuPct, available: data.GpuPct >= 0);
+        bool gpuOk = data.GpuPct >= 0;
+        SetGaugeArc(arcGpu, segGpu, lblGaugeGpu, data.GpuPct, available: gpuOk, track: trackGpu);
+
+        // Prompt 97: estado vacio EXPLICITO de la GPU. El % es el dato mas fragil de los cuatro
+        // (depende de la categoria de contadores "GPU Engine", que no existe en todas las
+        // instalaciones). En vez de un guion suelto, la linea de detalle dice por que no hay dato;
+        // el modelo y la VRAM de la card se siguen mostrando igual, poblados desde
+        // PopulateSystemInfoControls/PopulateHomeHardwareAsync.
+        if (!gpuOk && _homeGpuVramText is { } vram)
+            lblHomeGpuDetail.Text = $"{vram} - uso no disponible en este equipo";
+        // Prompt 100: la aclaracion "% de uso" se oculta cuando NO hay porcentaje que aclarar --
+        // si no, contradiria el "N/D" del donut. Al vivir en la fila horizontal del titulo, ocultarla
+        // no mueve nada del layout.
+        lblHomeGpuUnit.Visibility = gpuOk ? Visibility.Visible : Visibility.Collapsed;
+
+        // Prompt 98: la card de DISCO de la franja de monitoreo se retiro (duplicaba este mismo
+        // dato). Los elementos visuales de esa card y su SetGaugeArc se fueron con ella; la
+        // LECTURA no se toco -- SysDiskFreeGb/SysDiskTotalGb los sigue calculando ReadMetrics con
+        // el mismo DriveInfo de siempre y ahora alimentan solo el bloque "DISCO DEL SISTEMA" de la
+        // columna derecha.
+        if (data.SysDiskTotalGb > 0)
+        {
+            lblHomeDiscoValue.Text  = $"{data.SysDiskFreeGb:F0} GB libres";
+            lblHomeDiscoDetail.Text = $"de {data.SysDiskTotalGb:F0} GB en total. {_homeDiskTypeText}";
+
+            // Prompt 100: SysDiskUsagePct habia quedado huerfano al retirarse la card de DISCO del
+            // monitoreo (prompt 98). Ahora alimenta la barra de ocupacion, sin calculo nuevo.
+            double usado = Math.Clamp(data.SysDiskUsagePct, 0, 100);
+            colHomeDiscoUsed.Width = new GridLength(usado, GridUnitType.Star);
+            colHomeDiscoFree.Width = new GridLength(100 - usado, GridUnitType.Star);
+            lblHomeDiscoPct.Text   = $"{usado:F0}% usado";
+
+            // Umbrales pensados para un disco de SISTEMA, donde Windows necesita margen libre para
+            // archivo de paginacion, actualizaciones y puntos de restauracion: por debajo de 80%
+            // es uso normal; 80-89% ya conviene mirarlo; 90% o mas es critico.
+            barHomeDiscoUsed.Background = usado >= 90 ? BrushRed
+                                        : usado >= 80 ? BrushYellow
+                                        : BrushBlue;
+        }
 
         // Labels del "Liberador de RAM" (Herramientas): los mantiene el monitor cada segundo.
         lblRAMTotal.Text = $"{data.RamTotalGb:F0} GB";
         lblRAMUsed.Text  = $"{data.RamUsedGb:F1} GB";
         lblRAMFree.Text  = $"{(data.RamTotalGb - data.RamUsedGb):F1} GB";
+        lblHomeRamDetail.Text = $"{data.RamUsedGb:F1} GB en uso de {data.RamTotalGb:F0} GB";
+
+        // ── Prompt 99: historial + graficos de fondo ──────────────────────────────────────────
+        // Se alimenta con los MISMOS valores que ya se calcularon arriba: ninguna lectura nueva.
+        _histCpu.Add(data.CpuPct);
+        _histRam.Add(ramPct);
+        _chartCpuArea.Draw(_histCpu, 100);   // escala FIJA 0-100: es un porcentaje, auto-escalarlo
+        _chartRamArea.Draw(_histRam, 100);   // haria que un 3% de uso se viera como un pico enorme
+
+        // GPU: un -1 (metrica no disponible) NO entra al buffer como cero. Sin dato, la card no
+        // dibuja grafico y conserva el estado vacio que definio el corte 97.
+        if (gpuOk) { _histGpu.Add(data.GpuPct); _chartGpuArea.Draw(_histGpu, 100); }
+        else       { _chartGpuArea.Clear(); }
+
+        UpdateNetCard(data);
+    }
+
+    // Prompt 99: card de RED. El grafico auto-escala al maximo de la ventana visible pero contra
+    // un piso (NetScaleFloorBytes), y las dos series comparten esa escala para que se puedan
+    // comparar entre si.
+    private void UpdateNetCard(Metrics data)
+    {
+        if (data.NetAdapters == 0)
+        {
+            rowHomeNetSpeeds.Visibility = Visibility.Collapsed;
+            lblHomeNetNote.Visibility   = Visibility.Visible;
+            _histNetDown.Clear();
+            _histNetUp.Clear();
+            _chartNetDownArea.Clear();
+            _chartNetUpArea.Clear();
+            return;
+        }
+
+        rowHomeNetSpeeds.Visibility = Visibility.Visible;
+        lblHomeNetNote.Visibility   = Visibility.Collapsed;
+
+        // NetRxBps < 0 = tick sin delta valido (el primero, o un contador reseteado): no se
+        // inventa un valor ni se mete un cero en el buffer; se deja lo que ya habia dibujado.
+        if (data.NetRxBps >= 0)
+        {
+            _histNetDown.Add(data.NetRxBps);
+            _histNetUp.Add(data.NetTxBps);
+            lblHomeNetDown.Text = FormatBps(data.NetRxBps);
+            lblHomeNetUp.Text   = FormatBps(data.NetTxBps);
+        }
+
+        double max = Math.Max(NetScaleFloorBytes,
+                              Math.Max(_histNetDown.Max(), _histNetUp.Max()));
+        // Recepcion primero (magnitud tipica mayor) y envio encima, para que la serie chica no
+        // quede tapada por la grande.
+        _chartNetDownArea.Draw(_histNetDown, max);
+        _chartNetUpArea.Draw(_histNetUp, max);
+    }
+
+    // Kbps / Mbps segun magnitud. Los contadores vienen en bytes; se pasan a bits para que la
+    // unidad sea la que el usuario espera al hablar de velocidad de conexion.
+    private static string FormatBps(double bytesPerSec)
+    {
+        double bits = bytesPerSec * 8;
+        return bits >= 1_000_000 ? $"{bits / 1_000_000:F1} Mbps" : $"{bits / 1_000:F0} Kbps";
     }
 
     // Medidor circular CUSTOM del Home (fix 31): ui:ProgressRing es un spinner indeterminado, no
     // sirve como gauge. Aca dibujamos el arco de progreso mutando el ArcSegment del Path: el track
     // gris (Ellipse) y el StartPoint (arriba, 12 en punto) son fijos en XAML; solo cambian el punto
-    // final del arco, IsLargeArc, y el color por umbral. Geometria del XAML: centro 48, R=43.5.
-    private static void SetGaugeArc(System.Windows.Shapes.Path arc, ArcSegment seg, TextBlock lbl,
-                                    double pct, bool available)
+    // final del arco, IsLargeArc, y el color por umbral.
+    // Prompt 97: pasa a instancia (para leer los pinceles del tema con FindResource, sin duplicar
+    // colores en codigo) y recibe el Ellipse del track, para poder atenuarlo en el estado vacio.
+    private void SetGaugeArc(System.Windows.Shapes.Path arc, ArcSegment seg, TextBlock lbl,
+                             double pct, bool available, System.Windows.Shapes.Ellipse? track = null)
     {
-        if (!available) { arc.Visibility = Visibility.Collapsed; lbl.Text = "--"; return; }
+        if (!available)
+        {
+            // Estado vacio deliberado: donut apagado (track al tono de control, mas oscuro que el
+            // borde normal) y "N/D" en gris, en vez de un "--" que se lee como un bug.
+            arc.Visibility = Visibility.Collapsed;
+            lbl.Text       = "N/D";
+            lbl.Foreground = BrushGray;
+            if (track is not null) track.Stroke = (Brush)FindResource("BrushCtrl");
+            return;
+        }
+
+        lbl.Foreground = (Brush)FindResource("BrushFg1");
+        if (track is not null) track.Stroke = (Brush)FindResource("BrushBorder");
 
         double v = Math.Clamp(pct, 0, 100);
         lbl.Text = $"{v:F0}%";
@@ -729,7 +895,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         arc.Visibility = Visibility.Visible;
         arc.Stroke = v > 85 ? BrushRed : v > 60 ? BrushYellow : BrushBlue; // color por carga
 
-        const double cx = 48, cy = 48, r = 43.5;
+        // Geometria del XAML (prompt 97: el donut bajo de 96 a 90 para achicar la franja de
+        // monitoreo): Ellipse 90 con StrokeThickness 8 -> radio (90-8)/2 = 41, centro 45.
+        const double cx = 45, cy = 45, r = 41;
         double sweep    = Math.Min(359.9, v / 100.0 * 360.0);
         double endAngle = (-90.0 + sweep) * Math.PI / 180.0; // arranca arriba (-90), horario
         seg.Point      = new System.Windows.Point(cx + r * Math.Cos(endAngle), cy + r * Math.Sin(endAngle));
@@ -751,18 +919,88 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // % usado del disco del sistema (C:). Casi estatico, pero DriveInfo es
         // instantaneo y aca corremos fuera del hilo UI (Task.Run), sin costo.
-        double sysUsagePct = 0;
+        // Prompt 97: el mismo DriveInfo que ya se consultaba para el porcentaje ahora tambien
+        // devuelve libre/total en GB, que alimentan la card DISCO del monitoreo y el bloque DISCO
+        // de la columna derecha. Es la MISMA consulta, no una nueva.
+        double sysUsagePct = 0, sysFreeGb = 0, sysTotalGb = 0;
         try
         {
             string sysRoot = System.IO.Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\";
             var di = new DriveInfo(sysRoot);
             if (di.IsReady && di.TotalSize > 0)
+            {
                 sysUsagePct = Math.Clamp(
                     (di.TotalSize - di.TotalFreeSpace) / (double)di.TotalSize * 100.0, 0, 100);
+                sysFreeGb  = di.TotalFreeSpace / 1_073_741_824.0;
+                sysTotalGb = di.TotalSize      / 1_073_741_824.0;
+            }
         }
         catch { }
 
-        return new Metrics(cpu, usedGb, totalGb, diskPct, sysUsagePct, ReadGpuPct());
+        var (rxBps, txBps, adapters) = ReadNetThroughput();
+
+        return new Metrics(cpu, usedGb, totalGb, diskPct, sysUsagePct, ReadGpuPct(),
+                           sysFreeGb, sysTotalGb, rxBps, txBps, adapters);
+    }
+
+    // Prompt 99: trafico de red por segundo. UNICO dato nuevo del corte. Se calcula por DELTA de
+    // los contadores acumulados de los adaptadores entre tick y tick, via
+    // System.Net.NetworkInformation (P/Invoke a GetAdaptersAddresses) -- NO por WMI: el ciclo de
+    // 1 s no hace ninguna consulta WMI y no debe empezar a hacerlas.
+    //
+    // Que adaptadores se suman: TODOS los que estan OperationalStatus.Up, descartando Loopback y
+    // Tunnel. Se suman entre si, asi que en un equipo con Wi-Fi y Ethernet activos a la vez el
+    // numero es el agregado. Salvedad conocida: los adaptadores virtuales que esten Up (Hyper-V,
+    // VirtualBox, VPN) tambien entran en la suma.
+    //
+    // Devuelve (-1, -1, n) cuando NO hay delta valido pero si hay adaptadores: primer tick (recien
+    // se toma la linea base, no se inventa un valor) y contador reseteado por reconexion. El caller
+    // no mete esas lecturas en el buffer. Con 0 adaptadores devuelve (-1, -1, 0).
+    private (double RxBps, double TxBps, int Adapters) ReadNetThroughput()
+    {
+        long rx = 0, tx = 0;
+        int  active = 0;
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                var tipo = ni.NetworkInterfaceType;
+                if (tipo == NetworkInterfaceType.Loopback || tipo == NetworkInterfaceType.Tunnel) continue;
+                try
+                {
+                    var st = ni.GetIPStatistics();
+                    rx += st.BytesReceived;
+                    tx += st.BytesSent;
+                    active++;
+                }
+                catch { } // un adaptador que no expone estadisticas no invalida al resto
+            }
+        }
+        catch { return (-1, -1, 0); }
+
+        if (active == 0)
+        {
+            _netPrevRx = _netPrevTx = -1; // al volver a haber red, se rearma la linea base
+            return (-1, -1, 0);
+        }
+
+        if (_netPrevRx < 0)
+        {
+            _netPrevRx = rx;
+            _netPrevTx = tx;
+            return (-1, -1, active); // primer tick: solo linea base
+        }
+
+        double dRx = rx - _netPrevRx, dTx = tx - _netPrevTx;
+        _netPrevRx = rx;
+        _netPrevTx = tx;
+
+        // Un delta negativo significa que el acumulado se reinicio (adaptador reconectado): se
+        // descarta la muestra en vez de dibujar un pico invertido.
+        if (dRx < 0 || dTx < 0) return (-1, -1, active);
+
+        return (dRx, dTx, active);
     }
 
     // GPU usage best-effort (fix 30). Windows no expone el uso de GPU tan limpio como CPU/RAM:
@@ -860,8 +1098,140 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         base.OnClosed(e);
     }
 
+    // ── Prompt 99: historial circular + grafico de area ──────────────────────────────────────
+
+    // Buffer circular de HistoryCapacity muestras. El indexador va de mas VIEJA (0) a mas nueva.
+    private sealed class MetricHistory
+    {
+        private readonly double[] _buf = new double[HistoryCapacity];
+        private int _count, _head;
+
+        internal int Count => _count;
+
+        internal void Add(double v)
+        {
+            _buf[_head] = v;
+            _head = (_head + 1) % _buf.Length;
+            if (_count < _buf.Length) _count++;
+        }
+
+        internal double this[int i] => _buf[(_head - _count + i + _buf.Length) % _buf.Length];
+
+        internal double Max()
+        {
+            double m = 0;
+            for (int i = 0; i < _count; i++) { double v = this[i]; if (v > m) m = v; }
+            return m;
+        }
+
+        internal void Clear() { _count = 0; _head = 0; }
+    }
+
+    // Grafico de area con linea superior, dibujado como fondo de una card.
+    //
+    // Que se construye por tick: DOS StreamGeometry (area + linea), ambas congeladas. Nada mas.
+    // Que se reutiliza: el Canvas y los dos Path del XAML, el pincel de la linea (SolidColorBrush
+    // congelado, creado una vez en el constructor), la lista de puntos (se limpia, no se realoca)
+    // y el pincel de relleno, que solo se rearma si cambia el alto del host -- en la practica, una
+    // sola vez.
+    private sealed class AreaChart
+    {
+        private const byte FillAlpha = 0x33; // ~20% en la base del area
+        private const byte LineAlpha = 0x66; // ~40% en la linea superior, para que se lea la forma
+
+        private readonly Canvas _host;
+        private readonly System.Windows.Shapes.Path _fill;
+        private readonly System.Windows.Shapes.Path _line;
+        private readonly Color _color;
+        private readonly List<System.Windows.Point> _pts = new(HistoryCapacity);
+
+        private LinearGradientBrush? _fillBrush;
+        private double _fillBrushHeight = -1;
+
+        internal AreaChart(Canvas host, System.Windows.Shapes.Path fill,
+                           System.Windows.Shapes.Path line, Color color)
+        {
+            _host = host; _fill = fill; _line = line; _color = color;
+
+            var stroke = new SolidColorBrush(Color.FromArgb(LineAlpha, color.R, color.G, color.B));
+            stroke.Freeze();
+            _line.Stroke = stroke;
+        }
+
+        internal void Clear()
+        {
+            _fill.Data = null;
+            _line.Data = null;
+        }
+
+        internal void Draw(MetricHistory hist, double max)
+        {
+            double w = _host.ActualWidth, h = _host.ActualHeight;
+            // Con menos de 2 muestras no se dibuja nada. w/h en 0 = todavia sin pasada de layout.
+            if (w < 2 || h < 2 || hist.Count < 2 || max <= 0) { Clear(); return; }
+
+            // Paso FIJO por muestra y anclado a la derecha (la mas nueva pegada al borde): con el
+            // buffer a medio llenar se dibuja solo lo que hay, sin estirar ni rellenar con ceros.
+            double step = w / (HistoryCapacity - 1);
+            double x0   = w - (hist.Count - 1) * step;
+
+            _pts.Clear();
+            for (int i = 0; i < hist.Count; i++)
+            {
+                double v = Math.Clamp(hist[i] / max, 0, 1);
+                _pts.Add(new System.Windows.Point(x0 + i * step, h - v * h));
+            }
+
+            var area = new StreamGeometry();
+            using (var ctx = area.Open())
+            {
+                ctx.BeginFigure(new System.Windows.Point(_pts[0].X, h), isFilled: true, isClosed: true);
+                for (int i = 0; i < _pts.Count; i++) ctx.LineTo(_pts[i], true, false);
+                ctx.LineTo(new System.Windows.Point(_pts[^1].X, h), true, false);
+            }
+            area.Freeze();
+
+            var stroke = new StreamGeometry();
+            using (var ctx = stroke.Open())
+            {
+                ctx.BeginFigure(_pts[0], isFilled: false, isClosed: false);
+                for (int i = 1; i < _pts.Count; i++) ctx.LineTo(_pts[i], true, false);
+            }
+            stroke.Freeze();
+
+            EnsureFillBrush(h);
+            _fill.Data = area;
+            _line.Data = stroke;
+        }
+
+        // Degradado vertical del relleno: denso abajo, transparente arriba, para que el texto de
+        // la card se lea limpio. Va con MappingMode ABSOLUTO a proposito: si fuera relativo al
+        // bounding box del Path, el degradado se reescalaria en cada tick segun el valor maximo
+        // dibujado y el fondo "respiraria".
+        private void EnsureFillBrush(double h)
+        {
+            if (_fillBrush is not null && Math.Abs(_fillBrushHeight - h) < 0.5) return;
+
+            var b = new LinearGradientBrush
+            {
+                MappingMode = BrushMappingMode.Absolute,
+                StartPoint  = new System.Windows.Point(0, h),
+                EndPoint    = new System.Windows.Point(0, 0),
+            };
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(FillAlpha, _color.R, _color.G, _color.B), 0));
+            b.GradientStops.Add(new GradientStop(Color.FromArgb(0,         _color.R, _color.G, _color.B), 1));
+            b.Freeze();
+
+            _fillBrush       = b;
+            _fillBrushHeight = h;
+            _fill.Fill       = b;
+        }
+    }
+
     private record struct Metrics(float CpuPct, double RamUsedGb, double RamTotalGb,
-                                  double DiskPct, double SysDiskUsagePct, float GpuPct);
+                                  double DiskPct, double SysDiskUsagePct, float GpuPct,
+                                  double SysDiskFreeGb, double SysDiskTotalGb,
+                                  double NetRxBps, double NetTxBps, int NetAdapters);
 
     // ── System info + Score (2.1) ────────────────────────────────────────────
 
@@ -877,6 +1247,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // Queue score at background priority (same pattern as PS1 Add_ContentRendered)
         _ = Dispatcher.BeginInvoke(DispatcherPriority.Background,
             new Action(async () => await RunAndDisplayScoreAsync()));
+
+        // Prompt 97: nucleos/hilos y VRAM para las cards de Home, tambien en background.
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Background,
+            new Action(async () => await PopulateHomeHardwareAsync()));
 
         // Snapshot de arranque: captura async el estado inicial (sin bloquear UI)
         _ = Task.Run(async () =>
@@ -903,8 +1277,47 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
         // fix 31: se quito el subtitulo de modelo de las cards de uso (CPU/RAM/GPU) — esa info ya
         // vive en el overlay System Info, era redundante. Las cards quedan con medidor + nombre.
+        // Prompt 97: vuelve, pero en el layout horizontal nuevo, donde el ancho alcanza. Los
+        // modelos de CPU y GPU son strings largos ("AMD Ryzen 5 5600X 6-Core Processor"): el
+        // TextTrimming del XAML los corta y el tooltip guarda el nombre completo.
+        lblHomeCpuModel.Text    = info.CpuName.Length > 0 ? info.CpuName : "Procesador no identificado";
+        lblHomeCpuModel.ToolTip = info.CpuName.Length > 0 ? info.CpuName : null;
+        lblHomeGpuModel.Text    = info.GpuName.Length > 0 ? info.GpuName : "GPU no identificada";
+        lblHomeGpuModel.ToolTip = info.GpuName.Length > 0 ? info.GpuName : null;
+        lblHomeRamModel.Text    = $"{info.TotalRamGb} GB instalados";
+
+        // HasSsd es un booleano GLOBAL del equipo ("hay al menos un SSD"), no una propiedad de la
+        // unidad del sistema: el texto se redacta en esos terminos a proposito, no afirma que C:
+        // sea el SSD. Ver el hallazgo del prompt 97.
+        // _homeDiskTypeText lo consume el bloque "DISCO DEL SISTEMA" de la columna derecha desde
+        // OnMonitorTick (prompt 98: la card de DISCO del monitoreo, que tambien lo mostraba, se
+        // retiro; el campo sigue haciendo falta).
+        _homeDiskTypeText = info.HasSsd ? "SSD detectado en el equipo" : "Sin SSD detectado";
 
         if (info.IsLaptop) badgeLaptop.Visibility = Visibility.Visible;
+    }
+
+    // Prompt 97: nucleos/hilos del CPU y VRAM de la GPU viven en ExtendedSystemInfo, que hasta
+    // ahora solo se cargaba de forma lazy al abrir el overlay System Info. Home los necesita, asi
+    // que se pide una vez en segundo plano al arrancar. Reusa el MISMO cache (_extendedInfo): si
+    // el overlay se abre despues, no vuelve a consultar WMI.
+    private async Task PopulateHomeHardwareAsync()
+    {
+        try
+        {
+            _extendedInfo ??= await App.Tuning.GetExtendedInfoAsync();
+            var i = _extendedInfo;
+
+            lblHomeCpuDetail.Text = i.CpuCores > 0
+                ? $"{i.CpuCores} nucleos - {i.CpuThreads} hilos"
+                : "Nucleos no detectados";
+
+            _homeGpuVramText = i.GpuVramMB > 0 ? $"{i.GpuVramMB / 1024.0:F0} GB VRAM" : null;
+            // Si el % de GPU no esta disponible, OnMonitorTick reescribe esta linea sumandole el
+            // aviso; aca se deja el dato base.
+            lblHomeGpuDetail.Text = _homeGpuVramText ?? "VRAM no detectada";
+        }
+        catch { }
     }
 
     // ── Home: overlay System Info + card de tweaks activos (fix 30, rediseño prompt 62) ─────
@@ -971,8 +1384,91 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         lblHomeTweaksOn.Text    = $"{on}";
         lblHomeTweaksTotal.Text = $" / {total}";
+
+        // Prompt 97: barra CONTINUA (dos ColumnDefinition en proporcion star), no segmentada. Con
+        // 27 tweaks los segmentos quedan en ~8 px y se leen como ruido; la barra segmentada se
+        // reservo para las cards de Salud, que tienen entre 3 y 6 checks.
+        int off = Math.Max(0, total - on);
+        colHomeTweaksOn.Width  = new GridLength(on,  GridUnitType.Star);
+        colHomeTweaksOff.Width = new GridLength(off, GridUnitType.Star);
+
         panelHomeTweaksLoading.Visibility = Visibility.Collapsed;
         panelHomeTweaksData.Visibility    = Visibility.Visible;
+    }
+
+    // Prompt 97: bloque RED de la columna derecha. Lee el estado en vivo (nunca cacheado), igual
+    // que RefreshDnsCardAsync del tab Network. Los CUATRO estados de DnsState tienen texto propio:
+    // ninguno cae en un default generico.
+    private async Task RefreshHomeDnsAsync()
+    {
+        try
+        {
+            var status = await DnsPresetService.ReadStatusAsync();
+            // Prompt 100: el "DNS" pasó a ser prefijo fijo en el XAML, asi que aca queda solo el
+            // valor. Los textos de detalle son los del corte 97, sin reescribir.
+            (lblHomeDnsValue.Text, lblHomeDnsDetail.Text) = status.State switch
+            {
+                DnsState.Proveedor      => (status.ProviderName ?? "Proveedor conocido",
+                                            "Preset de WinBoost aplicado en todos los adaptadores activos."),
+                DnsState.Automatico     => ("Automatico (DHCP)",
+                                            "Los DNS los asigna tu router o tu proveedor de internet."),
+                DnsState.Personalizado  => ("Personalizado",
+                                            "Hay DNS configurados a mano que no coinciden con ningun preset."),
+                DnsState.SinAdaptadores => ("Sin adaptadores",
+                                            "No se detectaron adaptadores de red activos."),
+                _                       => ("--", ""),
+            };
+            SetDnsDotState(status.State);
+        }
+        catch
+        {
+            lblHomeDnsValue.Text  = "--";
+            lblHomeDnsDetail.Text = "No se pudo leer la configuracion de DNS.";
+            SetDnsDotState(null);
+        }
+    }
+
+    // Prompt 100: color del punto de estado del DNS. Solo el estado "preset de WinBoost aplicado"
+    // pulsa; el resto son puntos fijos. null = no se pudo leer.
+    private void SetDnsDotState(DnsState? state)
+    {
+        dotHomeDns.Fill = state switch
+        {
+            DnsState.Proveedor                             => BrushGreen,
+            DnsState.Automatico or DnsState.Personalizado  => (Brush)FindResource("BrushFgMuted"),
+            _                                              => (Brush)FindResource("BrushFgDim"),
+        };
+        _dnsPulseWanted = state == DnsState.Proveedor;
+        UpdateDnsPulse();
+    }
+
+    // Arranca o detiene el pulso del punto. Una animacion permanente mantiene despierto el hilo de
+    // render de WPF, asi que en una app de optimizacion no puede quedar corriendo porque si:
+    // solo pulsa cuando el estado ES verde Y Home es la pestaña visible. Al salir de Home (o al
+    // dejar de estar en verde) se corta con BeginAnimation(..., null), que devuelve la propiedad a
+    // su valor local -- por eso se reasigna Opacity = 1 despues.
+    private void UpdateDnsPulse()
+    {
+        bool activar = _dnsPulseWanted && mainTabs.SelectedIndex == 1;
+        if (activar == _dnsPulseRunning) return;
+        _dnsPulseRunning = activar;
+
+        if (!activar)
+        {
+            dotHomeDns.BeginAnimation(OpacityProperty, null);
+            dotHomeDns.Opacity = 1.0;
+            return;
+        }
+
+        // 1 s de ida + 1 s de vuelta = 2 s por ciclo. Opacidad simple sobre un Ellipse de 8 px:
+        // sin efectos, sombras ni blur.
+        var pulso = new DoubleAnimation(1.0, 0.35, TimeSpan.FromSeconds(1))
+        {
+            AutoReverse    = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        };
+        dotHomeDns.BeginAnimation(OpacityProperty, pulso);
     }
 
     // Ajusta el cache +1/-1 cuando Aplicar/Revertir cambia el estado REAL de un tweak (comparado
@@ -1110,22 +1606,22 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         // idioma) 4/4 pasa a afirmativo; el texto prudente ("Revisa...") solo queda si por algun
         // motivo la categoria quedara incompleta.
         SetHealthCard(r, "Rendimiento", lblHomeRendStatus, lblHomeRendFrac, lblHomeRendInsight,
-                      BrushGreen, "Todos los tweaks de rendimiento aplicados",
+                      segHomeRend, BrushGreen, "Todos los tweaks de rendimiento aplicados",
                       "Hay tweaks de rendimiento sin aplicar");
         SetHealthCard(r, "Privacidad", lblHomePrivStatus, lblHomePrivFrac, lblHomePrivInsight,
-                      BrushYellow, "Telemetria y tareas de diagnostico deshabilitadas",
+                      segHomePriv, BrushYellow, "Telemetria y tareas de diagnostico deshabilitadas",
                       "Revisa esta categoria para reforzar tu privacidad");
         SetHealthCard(r, "Red", lblHomeRedStatus, lblHomeRedFrac, lblHomeRedInsight,
-                      BrushFromHex("#00C8FF"), "Conectividad optimizada",
+                      segHomeRed, BrushFromHex("#00C8FF"), "Conectividad optimizada",
                       "Hay optimizaciones de red pendientes");
         SetHealthCard(r, "Servicios", lblHomeServStatus, lblHomeServFrac, lblHomeServInsight,
-                      BrushFromHex("#A855F7"), "Servicios innecesarios deshabilitados",
+                      segHomeServ, BrushFromHex("#A855F7"), "Servicios innecesarios deshabilitados",
                       "Hay servicios innecesarios activos");
     }
 
     // Una card de la malla: fraccion real (ok/total) + estado OPTIMO/REVISAR + insight.
     private void SetHealthCard(AuditResult r, string category, TextBlock status, TextBlock frac,
-                               TextBlock insight, SolidColorBrush completeColor,
+                               TextBlock insight, Grid segments, SolidColorBrush completeColor,
                                string okInsight, string reviewInsight)
     {
         var items = r.Items.Where(i => i.Category == category).ToList();
@@ -1137,6 +1633,37 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         status.Text       = complete ? "OPTIMO" : "REVISAR";
         status.Foreground = complete ? completeColor : BrushYellow;
         insight.Text      = complete ? okInsight : reviewInsight;
+
+        // Prompt 98: la barra usa SIEMPRE el color de IDENTIDAD de la categoria (completeColor:
+        // verde Rendimiento, ambar Privacidad, cyan Red, violeta Servicios), nunca el de estado.
+        // Antes (prompt 97) copiaba el pincel del badge, asi que cualquier categoria en "REVISAR"
+        // salia ambar y Rendimiento terminaba indistinguible de Privacidad. La division queda:
+        // la barra comunica CANTIDAD e IDENTIDAD, el badge de arriba a la derecha comunica ESTADO.
+        RenderSegmentBar(segments, ok, total, completeColor);
+    }
+
+    // Prompt 97: barra segmentada de las cards de Salud. La cantidad de segmentos sale del total
+    // REAL de la categoria (Rendimiento 6, Privacidad 4, Red 3, Servicios 4 en AuditDefs), no de
+    // un numero fijo -- si el dia de mañana se agrega un check, la barra lo refleja sola.
+    private void RenderSegmentBar(Grid host, int ok, int total, Brush onBrush)
+    {
+        host.ColumnDefinitions.Clear();
+        host.Children.Clear();
+        if (total <= 0) return;
+
+        var offBrush = (Brush)FindResource("BrushCtrl");
+        for (int i = 0; i < total; i++)
+        {
+            host.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var seg = new Border
+            {
+                CornerRadius = new CornerRadius(2),
+                Background   = i < ok ? onBrush : offBrush,
+                Margin       = new Thickness(i == 0 ? 0 : 3, 0, 0, 0),
+            };
+            Grid.SetColumn(seg, i);
+            host.Children.Add(seg);
+        }
     }
 
     private void OnMainTabsSelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1160,7 +1687,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             if (_lastAuditResult is { } r)
                 Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => UpdateScorePanel(r)));
             _ = UpdateActiveTweaksCardAsync();
+            // Prompt 97: el bloque RED se relee en cada entrada a Home -- el usuario puede haber
+            // cambiado el DNS desde Network entre una visita y la siguiente.
+            _ = RefreshHomeDnsAsync();
         }
+        // Prompt 100: el pulso del punto de DNS solo corre con Home a la vista. Se evalua en CADA
+        // cambio de pestaña, no solo al entrar, para que salir de Home lo apague.
+        UpdateDnsPulse();
 
         // Tab Arranque (2, era 3): carga lazy de la lista de startup la primera vez
         if (mainTabs.SelectedIndex == 2 && !_startupLoaded)

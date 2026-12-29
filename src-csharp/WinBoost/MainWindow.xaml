@@ -1268,16 +1268,21 @@
            Info (systemInfoOverlay). -->
       <TabItem Header="Home">
         <!-- fix 31: root Grid (no ScrollViewer) para aprovechar el alto -> fila inferior * que
-             estira la malla/ultima-optimizacion sin deformar. -->
+             estira la malla/columna derecha sin deformar.
+             Prompt 97: presupuesto vertical (ventana 1200x720 fija, sin scroll). 720 - 32 de
+             ui:TitleBar = 688 de area de contenido; menos los 18+18 de margen de este Grid = 652
+             utiles. Header ~55 + 16 = 71 | monitoreo 114 + 16 = 130 | resto para la fila * = 451.
+             Las cards de monitoreo pasaron de verticales (163 + 16) a horizontales (114 + 16):
+             49 px recuperados que se fueron enteros al cuadrante inferior. -->
         <Grid Margin="24,18,24,18">
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>   <!-- bienvenida -->
-            <RowDefinition Height="Auto"/>   <!-- medidores -->
+            <RowDefinition Height="Auto"/>   <!-- monitoreo -->
             <RowDefinition Height="*"/>      <!-- cuadrante inferior (estira) -->
           </Grid.RowDefinitions>
 
           <!-- a) BIENVENIDA -->
-          <StackPanel Grid.Row="0" Margin="0,0,0,18">
+          <StackPanel Grid.Row="0" Margin="0,0,0,16">
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <StackPanel Grid.Column="0" VerticalAlignment="Center">
@@ -1289,13 +1294,11 @@
               </StackPanel>
               <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                 <!-- Fase C, Paso 5 (50_fase_c_paso4_5_trim_herramientas_restore_home.txt): primer
-                     QuickActionDefinition renderizado fuera de Network. Sin card dedicada (el Grid
-                     estirable de abajo, malla de salud + tweaks activos, no tiene aire para una
-                     card mas sin reestructurar layout ajeno a este paso), resultado via ShowToast, el
-                     mismo mecanismo que ya usa esta pestaña para el resumen post-optimizacion. -->
+                     QuickActionDefinition renderizado fuera de Network. Resultado via ShowToast.
+                     Prompt 97: se elimino "Optimizar ahora", que solo navegaba a Tweaks y ya es
+                     alcanzable desde el sidebar y desde el bloque TWEAKS de la columna derecha. -->
                 <Button x:Name="btnHomeRestorePoint" Content="Punto de restauracion" Style="{StaticResource BtnGlossyDark}" Margin="0,0,10,0"/>
-                <Button x:Name="btnHomeSysInfo" Content="System Info" Style="{StaticResource BtnGlossyDark}" Margin="0,0,10,0"/>
-                <Button x:Name="btnHomeOptimize" Content="Optimizar ahora" Style="{StaticResource BtnGlossyCyan}"/>
+                <Button x:Name="btnHomeSysInfo" Content="System Info" Style="{StaticResource BtnGlossyDark}"/>
               </StackPanel>
             </Grid>
             <!-- Prompt 82: el banner de trial (cuenta regresiva de dias + boton "Activar Pro")
@@ -1303,79 +1306,180 @@
                  se ve en la pestaña Licencia y en el badge del sidebar. -->
           </StackPanel>
 
-          <!-- b) MEDIDORES CPU / RAM / GPU (gauge custom: track + arco + % al centro; sin modelo) -->
+          <!-- b) MONITOREO: CPU / RAM / GPU (prompt 97; DISCO retirado en el prompt 98).
+               Tres cards HORIZONTALES: donut de 90 px a la izquierda + bloque de texto a la
+               derecha. Antes eran tres cards verticales (donut de 96 arriba, titulo abajo) que
+               gastaban 163 px de alto para mostrar un solo numero. Alto de card: 90 del
+               donut + 12+12 de padding = 114.
+               Prompt 98: la card de DISCO se retiro de esta franja porque duplicaba el bloque "DISCO
+               DEL SISTEMA" de la columna derecha, que si se conserva, y le quitaba ancho a las
+               tres que importan. El ALTO de la franja NO cambio (sigue en 114 + 16): el ancho
+               liberado se reparte entre CPU/RAM/GPU, no se gasta en volver a hacerlas altas.
+               Diferido a un corte posterior (prompt 97, fuera de alcance): una franja de sparkline
+               de los ultimos 60 s al pie de cada card. Por eso el bloque de texto va centrado
+               contra el donut y no estirado: sumar una franja abajo no obliga a rehacer el layout.
+               Los cuatro datos salen del ciclo de 1 s que YA existe (OnMonitorTick -> ReadMetrics,
+               todo dentro de Task.Run) mas _systemInfo/_extendedInfo, cacheados una sola vez. No se
+               agrego ninguna consulta al ciclo. -->
           <Grid Grid.Row="1" Margin="0,0,0,16">
             <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="*"/><ColumnDefinition Width="14"/>
-              <ColumnDefinition Width="*"/><ColumnDefinition Width="14"/>
+              <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
+              <ColumnDefinition Width="*"/><ColumnDefinition Width="12"/>
               <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
+
             <!-- CPU -->
             <Border Grid.Column="0" Style="{StaticResource CardGlossy}">
               <Grid>
                 <Border CornerRadius="10" IsHitTestVisible="False">
                   <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1AFFFFFF" Offset="0"/><GradientStop Color="#0DFFFFFF" Offset="0.12"/><GradientStop Color="#00FFFFFF" Offset="0.42"/></LinearGradientBrush></Border.Background>
                 </Border>
-                <StackPanel VerticalAlignment="Center" Margin="16,18">
-                  <Grid Width="96" Height="96" HorizontalAlignment="Center">
-                    <Ellipse Width="96" Height="96" Stroke="#2A2A2A" StrokeThickness="9"/>
-                    <Path x:Name="arcCpu" Stroke="{StaticResource BrushAccent}" StrokeThickness="9" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
-                      <Path.Data><PathGeometry><PathFigure StartPoint="48,4.5"><ArcSegment x:Name="segCpu" Point="48,4.5" Size="43.5,43.5" SweepDirection="Clockwise" IsLargeArc="False"/></PathFigure></PathGeometry></Path.Data>
+                <!-- Prompt 99: grafico de area de los ultimos 60 s, como FONDO de la card. Vive en un
+                     Canvas a proposito: Canvas reporta tamaño deseado (0,0), asi que los Path que cuelgan
+                     de el NO participan de la medicion y el alto de la card queda exactamente igual que
+                     antes. El Grid de dos columnas star lo confina a la mitad derecha, y la OpacityMask
+                     horizontal lo desvanece hacia la izquierda para que no compita con el donut ni con el
+                     texto. El degradado vertical del relleno lo arma AreaChart en el code-behind (mapeo
+                     absoluto, para que no se reescale segun los datos). -->
+                <Grid IsHitTestVisible="False">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Canvas x:Name="chartCpu" Grid.Column="1" ClipToBounds="True">
+                    <Canvas.OpacityMask>
+                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#00000000" Offset="0"/>
+                        <GradientStop Color="#FF000000" Offset="1"/>
+                      </LinearGradientBrush>
+                    </Canvas.OpacityMask>
+                    <Path x:Name="chartCpuFill"/>
+                    <Path x:Name="chartCpuLine" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </Grid>
+                <Grid Margin="14,12">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <!-- Geometria del donut: Ellipse 90 con StrokeThickness 8 -> radio real
+                       (90-8)/2 = 41, centro 45, arranque arriba en 45,4. Las constantes de
+                       SetGaugeArc acompañan estos valores. -->
+                  <Grid Width="90" Height="90" VerticalAlignment="Center">
+                    <Ellipse x:Name="trackCpu" Width="90" Height="90" Stroke="{DynamicResource BrushBorder}" StrokeThickness="8"/>
+                    <Path x:Name="arcCpu" Stroke="{StaticResource BrushAccent}" StrokeThickness="8" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                      <Path.Data><PathGeometry><PathFigure StartPoint="45,4"><ArcSegment x:Name="segCpu" Point="45,4" Size="41,41" SweepDirection="Clockwise" IsLargeArc="False"/></PathFigure></PathGeometry></Path.Data>
                     </Path>
-                    <TextBlock x:Name="lblGaugeCpu" Text="0%" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="lblGaugeCpu" Text="0%" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                   </Grid>
-                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
-                    <TextBlock Text="&#xE950;" FontFamily="Segoe MDL2 Assets" FontSize="15" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                    <TextBlock Text="CPU" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                  <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="&#xE950;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                      <TextBlock Text="CPU" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="lblHomeCpuUnit" Text="% de uso" FontSize="10" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="6,1,0,0"/>
+                    </StackPanel>
+                    <TextBlock x:Name="lblHomeCpuModel" Text="--" FontSize="11" Foreground="{DynamicResource BrushFg2}" TextTrimming="CharacterEllipsis" Margin="0,7,0,0"/>
+                    <TextBlock x:Name="lblHomeCpuDetail" Text="--" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
                   </StackPanel>
-                </StackPanel>
+                </Grid>
               </Grid>
             </Border>
+
             <!-- RAM -->
             <Border Grid.Column="2" Style="{StaticResource CardGlossy}">
               <Grid>
                 <Border CornerRadius="10" IsHitTestVisible="False">
                   <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1AFFFFFF" Offset="0"/><GradientStop Color="#0DFFFFFF" Offset="0.12"/><GradientStop Color="#00FFFFFF" Offset="0.42"/></LinearGradientBrush></Border.Background>
                 </Border>
-                <StackPanel VerticalAlignment="Center" Margin="16,18">
-                  <Grid Width="96" Height="96" HorizontalAlignment="Center">
-                    <Ellipse Width="96" Height="96" Stroke="#2A2A2A" StrokeThickness="9"/>
-                    <Path x:Name="arcRam" Stroke="{StaticResource BrushAccent}" StrokeThickness="9" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
-                      <Path.Data><PathGeometry><PathFigure StartPoint="48,4.5"><ArcSegment x:Name="segRam" Point="48,4.5" Size="43.5,43.5" SweepDirection="Clockwise" IsLargeArc="False"/></PathFigure></PathGeometry></Path.Data>
+                <!-- Prompt 99: grafico de area de los ultimos 60 s, como FONDO de la card. Vive en un
+                     Canvas a proposito: Canvas reporta tamaño deseado (0,0), asi que los Path que cuelgan
+                     de el NO participan de la medicion y el alto de la card queda exactamente igual que
+                     antes. El Grid de dos columnas star lo confina a la mitad derecha, y la OpacityMask
+                     horizontal lo desvanece hacia la izquierda para que no compita con el donut ni con el
+                     texto. El degradado vertical del relleno lo arma AreaChart en el code-behind (mapeo
+                     absoluto, para que no se reescale segun los datos). -->
+                <Grid IsHitTestVisible="False">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Canvas x:Name="chartRam" Grid.Column="1" ClipToBounds="True">
+                    <Canvas.OpacityMask>
+                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#00000000" Offset="0"/>
+                        <GradientStop Color="#FF000000" Offset="1"/>
+                      </LinearGradientBrush>
+                    </Canvas.OpacityMask>
+                    <Path x:Name="chartRamFill"/>
+                    <Path x:Name="chartRamLine" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </Grid>
+                <Grid Margin="14,12">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid Width="90" Height="90" VerticalAlignment="Center">
+                    <Ellipse x:Name="trackRam" Width="90" Height="90" Stroke="{DynamicResource BrushBorder}" StrokeThickness="8"/>
+                    <Path x:Name="arcRam" Stroke="{StaticResource BrushAccent}" StrokeThickness="8" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                      <Path.Data><PathGeometry><PathFigure StartPoint="45,4"><ArcSegment x:Name="segRam" Point="45,4" Size="41,41" SweepDirection="Clockwise" IsLargeArc="False"/></PathFigure></PathGeometry></Path.Data>
                     </Path>
-                    <TextBlock x:Name="lblGaugeRam" Text="0%" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="lblGaugeRam" Text="0%" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                   </Grid>
-                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
-                    <TextBlock Text="&#xE964;" FontFamily="Segoe MDL2 Assets" FontSize="15" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                    <TextBlock Text="RAM" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                  <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="&#xE964;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                      <TextBlock Text="RAM" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="lblHomeRamUnit" Text="% de uso" FontSize="10" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="6,1,0,0"/>
+                    </StackPanel>
+                    <TextBlock x:Name="lblHomeRamModel" Text="--" FontSize="11" Foreground="{DynamicResource BrushFg2}" TextTrimming="CharacterEllipsis" Margin="0,7,0,0"/>
+                    <TextBlock x:Name="lblHomeRamDetail" Text="--" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
                   </StackPanel>
-                </StackPanel>
+                </Grid>
               </Grid>
             </Border>
-            <!-- GPU -->
+
+            <!-- GPU. El % es el dato mas fragil de los cuatro (ReadGpuPct devuelve -1 cuando la
+                 categoria de contadores "GPU Engine" no existe en el equipo): estado vacio
+                 deliberado en SetGaugeArc -> track atenuado a BrushCtrl, "N/D" en gris, y
+                 lblHomeGpuDetail explica el motivo. Modelo y VRAM se siguen poblando igual. -->
             <Border Grid.Column="4" Style="{StaticResource CardGlossy}">
               <Grid>
                 <Border CornerRadius="10" IsHitTestVisible="False">
                   <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#1AFFFFFF" Offset="0"/><GradientStop Color="#0DFFFFFF" Offset="0.12"/><GradientStop Color="#00FFFFFF" Offset="0.42"/></LinearGradientBrush></Border.Background>
                 </Border>
-                <StackPanel VerticalAlignment="Center" Margin="16,18">
-                  <Grid Width="96" Height="96" HorizontalAlignment="Center">
-                    <Ellipse Width="96" Height="96" Stroke="#2A2A2A" StrokeThickness="9"/>
-                    <Path x:Name="arcGpu" Stroke="{StaticResource BrushAccent}" StrokeThickness="9" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
-                      <Path.Data><PathGeometry><PathFigure StartPoint="48,4.5"><ArcSegment x:Name="segGpu" Point="48,4.5" Size="43.5,43.5" SweepDirection="Clockwise" IsLargeArc="False"/></PathFigure></PathGeometry></Path.Data>
+                <!-- Prompt 99: grafico de area de los ultimos 60 s, como FONDO de la card. Vive en un
+                     Canvas a proposito: Canvas reporta tamaño deseado (0,0), asi que los Path que cuelgan
+                     de el NO participan de la medicion y el alto de la card queda exactamente igual que
+                     antes. El Grid de dos columnas star lo confina a la mitad derecha, y la OpacityMask
+                     horizontal lo desvanece hacia la izquierda para que no compita con el donut ni con el
+                     texto. El degradado vertical del relleno lo arma AreaChart en el code-behind (mapeo
+                     absoluto, para que no se reescale segun los datos). -->
+                <Grid IsHitTestVisible="False">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Canvas x:Name="chartGpu" Grid.Column="1" ClipToBounds="True">
+                    <Canvas.OpacityMask>
+                      <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="#00000000" Offset="0"/>
+                        <GradientStop Color="#FF000000" Offset="1"/>
+                      </LinearGradientBrush>
+                    </Canvas.OpacityMask>
+                    <Path x:Name="chartGpuFill"/>
+                    <Path x:Name="chartGpuLine" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                  </Canvas>
+                </Grid>
+                <Grid Margin="14,12">
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Grid Width="90" Height="90" VerticalAlignment="Center">
+                    <Ellipse x:Name="trackGpu" Width="90" Height="90" Stroke="{DynamicResource BrushBorder}" StrokeThickness="8"/>
+                    <Path x:Name="arcGpu" Stroke="{StaticResource BrushAccent}" StrokeThickness="8" StrokeStartLineCap="Round" StrokeEndLineCap="Round">
+                      <Path.Data><PathGeometry><PathFigure StartPoint="45,4"><ArcSegment x:Name="segGpu" Point="45,4" Size="41,41" SweepDirection="Clockwise" IsLargeArc="False"/></PathFigure></PathGeometry></Path.Data>
                     </Path>
-                    <TextBlock x:Name="lblGaugeGpu" Text="--" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="lblGaugeGpu" Text="N/D" FontSize="17" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                   </Grid>
-                  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
-                    <TextBlock Text="&#xE7F8;" FontFamily="Segoe MDL2 Assets" FontSize="15" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                    <TextBlock Text="GPU" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                  <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="&#xE7F8;" FontFamily="Segoe MDL2 Assets" FontSize="13" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                      <TextBlock Text="GPU" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                      <TextBlock x:Name="lblHomeGpuUnit" Text="% de uso" FontSize="10" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="6,1,0,0"/>
+                    </StackPanel>
+                    <TextBlock x:Name="lblHomeGpuModel" Text="--" FontSize="11" Foreground="{DynamicResource BrushFg2}" TextTrimming="CharacterEllipsis" Margin="0,7,0,0"/>
+                    <TextBlock x:Name="lblHomeGpuDetail" Text="--" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextTrimming="CharacterEllipsis" Margin="0,3,0,0"/>
                   </StackPanel>
-                </StackPanel>
+                </Grid>
               </Grid>
             </Border>
           </Grid>
 
-          <!-- c) CUADRANTE INFERIOR: malla de salud (2fr) | tweaks activos (1fr, prompt 62). Estira (Row *). -->
+          <!-- c) CUADRANTE INFERIOR: malla de salud (2fr) | columna de tres bloques (1fr). Estira. -->
           <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="2*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="1*"/>
@@ -1400,6 +1504,14 @@
                     <Button x:Name="btnRecalcScore" Grid.Column="1" Content="Recalcular" Style="{StaticResource BtnSec}" Padding="12,5" FontSize="11"/>
                   </Grid>
 
+                  <!-- Prompt 97: cada card suma (1) el glifo de su categoria de marca de agua y
+                       (2) una barra segmentada bajo la fraccion. El glifo va dentro de un Canvas:
+                       Canvas reporta tamaño deseado (0,0), asi que un TextBlock de 140 px adentro
+                       NO participa de la medicion y la altura de la card queda exactamente igual
+                       que antes. ClipToBounds lo recorta contra el borde de la card. Los segmentos
+                       los genera RenderSegmentBar en el code-behind: la cantidad sale del total
+                       real de la categoria (Rendimiento 6, Privacidad 4, Red 3, Servicios 4), no
+                       de un numero fijo. -->
                   <Grid Grid.Row="1">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -1409,6 +1521,9 @@
                       <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#18231B" Offset="0"/><GradientStop Color="#141414" Offset="1"/></LinearGradientBrush></Border.Background>
                       <Grid>
                         <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#14FFFFFF" Offset="0"/><GradientStop Color="#08FFFFFF" Offset="0.16"/><GradientStop Color="#00FFFFFF" Offset="0.5"/></LinearGradientBrush></Border.Background></Border>
+                        <Canvas ClipToBounds="True" IsHitTestVisible="False">
+                          <TextBlock Text="&#x26A1;" FontFamily="Segoe UI Symbol" FontSize="140" Foreground="#22C55E" Opacity="0.07" Canvas.Right="-10" Canvas.Bottom="-44"/>
+                        </Canvas>
                         <StackPanel Margin="13,11" VerticalAlignment="Center">
                           <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1421,7 +1536,8 @@
                             </Border>
                           </Grid>
                           <TextBlock x:Name="lblHomeRendFrac" Text="0/0" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" Margin="0,7,0,2"/>
-                          <TextBlock x:Name="lblHomeRendInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap"/>
+                          <Grid x:Name="segHomeRend" Height="5" Margin="0,3,0,0"/>
+                          <TextBlock x:Name="lblHomeRendInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,7,0,0"/>
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -1431,6 +1547,9 @@
                       <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#241E15" Offset="0"/><GradientStop Color="#141414" Offset="1"/></LinearGradientBrush></Border.Background>
                       <Grid>
                         <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#14FFFFFF" Offset="0"/><GradientStop Color="#08FFFFFF" Offset="0.16"/><GradientStop Color="#00FFFFFF" Offset="0.5"/></LinearGradientBrush></Border.Background></Border>
+                        <Canvas ClipToBounds="True" IsHitTestVisible="False">
+                          <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="140" Foreground="#F59E0B" Opacity="0.07" Canvas.Right="-16" Canvas.Bottom="-40"/>
+                        </Canvas>
                         <StackPanel Margin="13,11" VerticalAlignment="Center">
                           <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1443,7 +1562,8 @@
                             </Border>
                           </Grid>
                           <TextBlock x:Name="lblHomePrivFrac" Text="0/0" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" Margin="0,7,0,2"/>
-                          <TextBlock x:Name="lblHomePrivInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap"/>
+                          <Grid x:Name="segHomePriv" Height="5" Margin="0,3,0,0"/>
+                          <TextBlock x:Name="lblHomePrivInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,7,0,0"/>
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -1453,6 +1573,9 @@
                       <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#15222A" Offset="0"/><GradientStop Color="#141414" Offset="1"/></LinearGradientBrush></Border.Background>
                       <Grid>
                         <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#14FFFFFF" Offset="0"/><GradientStop Color="#08FFFFFF" Offset="0.16"/><GradientStop Color="#00FFFFFF" Offset="0.5"/></LinearGradientBrush></Border.Background></Border>
+                        <Canvas ClipToBounds="True" IsHitTestVisible="False">
+                          <TextBlock Text="&#xE774;" FontFamily="Segoe MDL2 Assets" FontSize="140" Foreground="#00C8FF" Opacity="0.07" Canvas.Right="-16" Canvas.Bottom="-40"/>
+                        </Canvas>
                         <StackPanel Margin="13,11" VerticalAlignment="Center">
                           <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1465,7 +1588,8 @@
                             </Border>
                           </Grid>
                           <TextBlock x:Name="lblHomeRedFrac" Text="0/0" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" Margin="0,7,0,2"/>
-                          <TextBlock x:Name="lblHomeRedInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap"/>
+                          <Grid x:Name="segHomeRed" Height="5" Margin="0,3,0,0"/>
+                          <TextBlock x:Name="lblHomeRedInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,7,0,0"/>
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -1475,6 +1599,9 @@
                       <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#1F1826" Offset="0"/><GradientStop Color="#141414" Offset="1"/></LinearGradientBrush></Border.Background>
                       <Grid>
                         <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#14FFFFFF" Offset="0"/><GradientStop Color="#08FFFFFF" Offset="0.16"/><GradientStop Color="#00FFFFFF" Offset="0.5"/></LinearGradientBrush></Border.Background></Border>
+                        <Canvas ClipToBounds="True" IsHitTestVisible="False">
+                          <TextBlock Text="&#x2699;" FontFamily="Segoe UI Symbol" FontSize="140" Foreground="#A855F7" Opacity="0.07" Canvas.Right="-14" Canvas.Bottom="-44"/>
+                        </Canvas>
                         <StackPanel Margin="13,11" VerticalAlignment="Center">
                           <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -1487,7 +1614,8 @@
                             </Border>
                           </Grid>
                           <TextBlock x:Name="lblHomeServFrac" Text="0/0" FontSize="21" FontWeight="Bold" Foreground="{DynamicResource BrushFg1}" Margin="0,7,0,2"/>
-                          <TextBlock x:Name="lblHomeServInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap"/>
+                          <Grid x:Name="segHomeServ" Height="5" Margin="0,3,0,0"/>
+                          <TextBlock x:Name="lblHomeServInsight" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,7,0,0"/>
                         </StackPanel>
                       </Grid>
                     </Border>
@@ -1496,31 +1624,156 @@
               </Grid>
             </Border>
 
-            <!-- DERECHA: TWEAKS ACTIVOS (prompt 62, reemplaza a la vieja ULTIMA OPTIMIZACION) -->
-            <Border Grid.Column="2" CornerRadius="10" BorderThickness="1" BorderBrush="#4000C8FF">
-              <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#15242C" Offset="0"/><GradientStop Color="#121616" Offset="1"/></LinearGradientBrush></Border.Background>
-              <Grid>
-                <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#18FFFFFF" Offset="0"/><GradientStop Color="#0AFFFFFF" Offset="0.12"/><GradientStop Color="#00FFFFFF" Offset="0.4"/></LinearGradientBrush></Border.Background></Border>
-                <Grid Margin="16,14">
-                  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                  <TextBlock Grid.Row="0" Text="TWEAKS ACTIVOS AHORA" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource BrushFgDim}" Margin="0,0,0,10"/>
-                  <!-- contador ya calculado (cache en memoria o barrido recien terminado) -->
-                  <StackPanel Grid.Row="1" x:Name="panelHomeTweaksData" Visibility="Collapsed" VerticalAlignment="Center">
-                    <StackPanel Orientation="Horizontal">
-                      <TextBlock x:Name="lblHomeTweaksOn" Text="0" FontSize="34" FontWeight="Bold" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Bottom"/>
-                      <TextBlock x:Name="lblHomeTweaksTotal" Text=" / 0" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Bottom" Margin="0,0,0,3"/>
+            <!-- DERECHA: tres bloques apilados (prompt 97). Reemplazan a la card unica de
+                 "TWEAKS ACTIVOS AHORA", que era una columna alta con un solo numero. Cada bloque
+                 muestra un tipo de dato distinto y es clickeable: navega a su pantalla con el
+                 mismo SetActiveNav que usa el sidebar. Con eso el boton "Ver tweaks" sobraba y se
+                 elimino. Separacion de 4 px entre bloques. -->
+            <Grid Grid.Column="2">
+              <Grid.RowDefinitions>
+                <RowDefinition Height="*"/><RowDefinition Height="4"/>
+                <RowDefinition Height="*"/><RowDefinition Height="4"/>
+                <RowDefinition Height="*"/>
+              </Grid.RowDefinitions>
+
+              <!-- BLOQUE 1: TWEAKS -> tab Tweaks -->
+              <Border x:Name="cardHomeTweaks" Grid.Row="0" CornerRadius="10" BorderThickness="1" BorderBrush="#4000C8FF" Cursor="Hand">
+                <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#15242C" Offset="0"/><GradientStop Color="#121616" Offset="1"/></LinearGradientBrush></Border.Background>
+                <Grid>
+                  <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#18FFFFFF" Offset="0"/><GradientStop Color="#0AFFFFFF" Offset="0.12"/><GradientStop Color="#00FFFFFF" Offset="0.4"/></LinearGradientBrush></Border.Background></Border>
+                  <Grid Margin="14,12">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <TextBlock Grid.Row="0" Text="TWEAKS APLICADOS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource BrushFgDim}"/>
+                    <!-- contador ya calculado (cache en memoria o barrido recien terminado) -->
+                    <StackPanel Grid.Row="1" x:Name="panelHomeTweaksData" Visibility="Collapsed" VerticalAlignment="Center">
+                      <StackPanel Orientation="Horizontal">
+                        <TextBlock x:Name="lblHomeTweaksOn" Text="0" FontSize="30" FontWeight="Bold" Foreground="{StaticResource BrushAccent}" VerticalAlignment="Bottom"/>
+                        <TextBlock x:Name="lblHomeTweaksTotal" Text=" / 0" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Bottom" Margin="0,0,0,3"/>
+                      </StackPanel>
+                      <!-- Barra CONTINUA, no segmentada: 27 segmentos en una columna de ~290 px
+                           dan tiras de ~8 px que se leen como ruido, no como informacion. Las
+                           barras segmentadas quedan para las cards de Salud, que tienen 3-6
+                           checks. Se arma con dos ColumnDefinition en proporcion star, el mismo
+                           patron que ya usa la barra de CPU de la lista de procesos. -->
+                      <Grid Height="6" Margin="0,9,0,0">
+                        <Border Background="{DynamicResource BrushCtrl}" CornerRadius="3"/>
+                        <Grid>
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="colHomeTweaksOn" Width="0*"/>
+                            <ColumnDefinition x:Name="colHomeTweaksOff" Width="1*"/>
+                          </Grid.ColumnDefinitions>
+                          <Border Grid.Column="0" Background="{StaticResource BrushAccent}" CornerRadius="3"/>
+                        </Grid>
+                      </Grid>
+                      <TextBlock Text="Ver y editar en Tweaks" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" Margin="0,8,0,0"/>
                     </StackPanel>
-                    <TextBlock Text="tweaks aplicados en este momento" FontSize="11" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,6,0,0"/>
-                  </StackPanel>
-                  <!-- primer barrido en curso (Task.WhenAll sobre los 27 TweakDefinition) -->
-                  <StackPanel Grid.Row="1" x:Name="panelHomeTweaksLoading" Visibility="Visible" VerticalAlignment="Center">
-                    <TextBlock Text="Calculando..." FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg2}"/>
-                    <TextBlock Text="Revisando el estado real de cada tweak." FontSize="11" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                  </StackPanel>
-                  <Button Grid.Row="2" x:Name="btnHomeViewTweaks" Content="Ver tweaks" Style="{StaticResource BtnSec}" Padding="12,5" FontSize="11" HorizontalAlignment="Left" Margin="0,12,0,0"/>
+                    <!-- primer barrido en curso (Task.WhenAll sobre los 27 TweakDefinition) -->
+                    <StackPanel Grid.Row="1" x:Name="panelHomeTweaksLoading" Visibility="Visible" VerticalAlignment="Center">
+                      <TextBlock Text="Calculando..." FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg2}"/>
+                      <TextBlock Text="Revisando el estado real de cada tweak." FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                  </Grid>
                 </Grid>
-              </Grid>
-            </Border>
+              </Border>
+
+              <!-- BLOQUE 2: RED -> tab Network -->
+              <Border x:Name="cardHomeRed" Grid.Row="2" CornerRadius="10" BorderThickness="1" BorderBrush="#4000C8FF" Cursor="Hand">
+                <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#15222A" Offset="0"/><GradientStop Color="#121616" Offset="1"/></LinearGradientBrush></Border.Background>
+                <Grid>
+                  <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#18FFFFFF" Offset="0"/><GradientStop Color="#0AFFFFFF" Offset="0.12"/><GradientStop Color="#00FFFFFF" Offset="0.4"/></LinearGradientBrush></Border.Background></Border>
+                  <!-- Prompt 99: grafico de trafico de red, mismo mecanismo que las cards de
+                       monitoreo (Canvas de tamaño deseado 0, mitad derecha, desvanecido hacia la
+                       izquierda). DOS series superpuestas: primero recepcion (magnitud tipica
+                       mayor, en acento) y encima envio (gris neutro), para que la chica no quede
+                       tapada. La escala es automatica al maximo de la ventana visible pero con un
+                       piso, ver NetScaleFloorBytes en el code-behind. -->
+                  <Grid IsHitTestVisible="False">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Canvas x:Name="chartNet" Grid.Column="1" ClipToBounds="True">
+                      <Canvas.OpacityMask>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                          <GradientStop Color="#00000000" Offset="0"/>
+                          <GradientStop Color="#FF000000" Offset="1"/>
+                        </LinearGradientBrush>
+                      </Canvas.OpacityMask>
+                      <Path x:Name="chartNetDownFill"/>
+                      <Path x:Name="chartNetDownLine" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                      <Path x:Name="chartNetUpFill"/>
+                      <Path x:Name="chartNetUpLine" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                    </Canvas>
+                  </Grid>
+                  <StackPanel Margin="14,12" VerticalAlignment="Center">
+                    <TextBlock Text="NETWORK" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource BrushFgDim}" Margin="0,0,0,8"/>
+                    <!-- Prompt 100: el encabezado pasa a decir a donde navega el bloque (Network) y
+                         el "DNS" baja a prefijo atenuado de la linea principal, con el valor como
+                         elemento destacado. El punto de la izquierda NO es decoracion: su color
+                         sale del estado real que devuelve DnsPresetService (ver SetDnsDotState). -->
+                    <StackPanel Orientation="Horizontal">
+                      <Ellipse x:Name="dotHomeDns" Width="8" Height="8" Fill="{DynamicResource BrushFgDim}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                      <TextBlock Text="DNS" FontSize="11" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                      <TextBlock x:Name="lblHomeDnsValue" Text="Leyendo..." FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <TextBlock x:Name="lblHomeDnsDetail" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    <!-- Velocidades en vivo. El punto de color de cada una la vincula con su serie
+                         del grafico de atras. NumeralAlignment=Tabular evita que los digitos
+                         bailen de ancho al refrescar cada segundo. -->
+                    <Grid x:Name="rowHomeNetSpeeds" Margin="0,8,0,0">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                      <StackPanel Grid.Column="0" Orientation="Horizontal">
+                        <Ellipse Width="6" Height="6" Fill="{StaticResource BrushAccent}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBlock Text="Bajada" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="lblHomeNetDown" Text="--" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg2}" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBlock Text="Subida" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                        <TextBlock x:Name="lblHomeNetUp" Text="--" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg2}" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+                      </StackPanel>
+                    </Grid>
+                    <!-- Reemplaza a la fila de velocidades cuando no hay ningun adaptador operativo
+                         (coherente con el estado SinAdaptadores que ya maneja el texto de DNS). -->
+                    <TextBlock x:Name="lblHomeNetNote" Text="Sin adaptadores de red activos." FontSize="10.5"
+                               Foreground="{DynamicResource BrushFgMuted}" Margin="0,8,0,0" Visibility="Collapsed"/>
+                  </StackPanel>
+                </Grid>
+              </Border>
+
+              <!-- BLOQUE 3: DISCO -> tab Limpieza -->
+              <Border x:Name="cardHomeDisco" Grid.Row="4" CornerRadius="10" BorderThickness="1" BorderBrush="#4000C8FF" Cursor="Hand">
+                <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="1,1"><GradientStop Color="#15242C" Offset="0"/><GradientStop Color="#121616" Offset="1"/></LinearGradientBrush></Border.Background>
+                <Grid>
+                  <Border CornerRadius="10" IsHitTestVisible="False"><Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#18FFFFFF" Offset="0"/><GradientStop Color="#0AFFFFFF" Offset="0.12"/><GradientStop Color="#00FFFFFF" Offset="0.4"/></LinearGradientBrush></Border.Background></Border>
+                  <StackPanel Margin="14,12" VerticalAlignment="Center">
+                    <TextBlock Text="DISCO DEL SISTEMA" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource BrushFgDim}" Margin="0,0,0,8"/>
+                    <TextBlock x:Name="lblHomeDiscoValue" Text="--" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="lblHomeDiscoDetail" Text="" FontSize="10.5" Foreground="{DynamicResource BrushFgMuted}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                    <!-- Prompt 100: barra de ocupacion. CONTINUA, no segmentada: aca el dato es una
+                         proporcion, no un conteo (lo segmentado queda para las cards de Salud, que
+                         representan checks discretos). Mismo patron de dos ColumnDefinition star
+                         que la barra del bloque de TWEAKS. El porcentaje sale de
+                         Metrics.SysDiskUsagePct, que el ciclo YA calculaba y que habia quedado sin
+                         consumidor al retirarse la card de DISCO del monitoreo (prompt 98). -->
+                    <Grid Margin="0,8,0,0">
+                      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <Grid Grid.Column="0" Height="6" VerticalAlignment="Center">
+                        <Border Background="{DynamicResource BrushCtrl}" CornerRadius="3"/>
+                        <Grid>
+                          <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="colHomeDiscoUsed" Width="0*"/>
+                            <ColumnDefinition x:Name="colHomeDiscoFree" Width="1*"/>
+                          </Grid.ColumnDefinitions>
+                          <Border x:Name="barHomeDiscoUsed" Grid.Column="0" Background="{StaticResource BrushAccent}" CornerRadius="3"/>
+                        </Grid>
+                      </Grid>
+                      <TextBlock x:Name="lblHomeDiscoPct" Grid.Column="1" Text="--" FontSize="10.5" FontWeight="SemiBold"
+                                 Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center" Margin="8,0,0,0"
+                                 Typography.NumeralAlignment="Tabular"/>
+                    </Grid>
+                  </StackPanel>
+                </Grid>
+              </Border>
+
+            </Grid>
 
           </Grid>
         </Grid>
