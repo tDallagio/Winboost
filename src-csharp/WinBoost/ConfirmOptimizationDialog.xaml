@@ -83,7 +83,7 @@
               Padding="20,13,16,13" MouseLeftButtonDown="OnTitleDrag">
         <Grid>
           <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-            <TextBlock Text="Confirmar optimizacion" Foreground="#EEEEEE"
+            <TextBlock x:Name="lblDlgTitulo" Text="Confirmar optimizacion" Foreground="#EEEEEE"
                        FontSize="13" FontWeight="SemiBold"/>
           </StackPanel>
           <Button x:Name="btnClose" HorizontalAlignment="Right"
@@ -134,6 +134,20 @@
 
           <!-- Actions grouped by category (populated in code-behind) -->
           <StackPanel x:Name="spActions" Margin="0,0,0,8"/>
+
+          <!-- Prompt 106: bloque informativo para items que NO se van a tocar. Va DESPUES de la
+               lista justamente para que no se confunda con ella: son cosas que quedan como
+               estan, no acciones a ejecutar. -->
+          <Border x:Name="panelNoTocados" Background="#141414" BorderBrush="#2A2A2A"
+                  BorderThickness="1" CornerRadius="5" Padding="12,9"
+                  Margin="0,8,0,4" Visibility="Collapsed">
+            <StackPanel>
+              <TextBlock x:Name="lblNoTocadosTitulo" Foreground="#888888"
+                         FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4"/>
+              <TextBlock x:Name="lblNoTocados" Foreground="#777777"
+                         FontSize="11" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
 
           <!-- Restore point note -->
           <Border x:Name="panelRestorePoint" Background="#001A0A" BorderBrush="#003A15"

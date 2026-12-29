@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace WinBoost.Services;
@@ -97,6 +98,59 @@ public sealed class TweakStateStore
                 AppliedAt         = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 AppliedByWinBoost = true
             };
+            Persist();
+        }
+    }
+
+    // Prompt 104: la fecha ya se persistia desde el piloto (SaveOriginal la escribe junto con el
+    // Original) pero no habia forma de leerla -- ReadOriginal<T> devuelve el VALOR original, no la
+    // entrada. La ficha de detalle del tab Tweaks la muestra en formato absoluto.
+    //
+    // Prompt 105: la fecha pasa a significar LA ULTIMA APLICACION VIGENTE, no la primera de la
+    // historia. Antes SaveOriginal era su unico escritor y, como todos los AplicarAsync lo llaman
+    // bajo "if (!HasEntry(id))", la fecha se congelaba en la primera aplicacion y sobrevivia a los
+    // reverts -- por eso el corte 104 la mostraba solo en absoluto. Ahora SetAppliedAt la refresca
+    // en cada aplicacion exitosa y la limpia al revertir, asi que ya se puede mostrar en tiempo
+    // relativo sin mentir. null = no aplicado por WinBoost, o aplicado y despues revertido.
+    public DateTime? ReadAppliedAt(string id)
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            if (!_entries.TryGetValue(id, out var entry)) return null;
+            // Formato exacto y fijo con el que lo escribe SaveOriginal, en invariante: parsear con
+            // la cultura del usuario podria fallar en locales donde el separador difiera.
+            return DateTime.TryParseExact(entry.AppliedAt, "yyyy-MM-dd HH:mm:ss",
+                       CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt)
+                   ? dt
+                   : null;
+        }
+    }
+
+    // Prompt 105: escritor de SOLO fecha, deliberadamente separado de SaveOriginal.
+    //
+    // CRITICO -- por que no se reusa SaveOriginal para esto: SaveOriginal reescribe Original con lo
+    // que se le pase, y en una REaplicacion lo que se leeria del sistema es el valor YA MODIFICADO.
+    // Guardarlo como "original" haria que revertir devuelva al estado tweakeado: corrupcion
+    // silenciosa del dato que sostiene todo el undo por tweak. El guard "if (!HasEntry(id))" de los
+    // AplicarAsync existe exactamente por eso y NO se toca; este metodo no puede violarlo porque ni
+    // siquiera mira el campo Original.
+    //
+    // when == null limpia la fecha sin borrar la entrada (ver RevertTweakAsync): la entrada sigue
+    // guardando el Original real del usuario, que es la unica copia que existe y la que permite
+    // reintentar un revert que solo se aplico a medias.
+    //
+    // No-op si no hay entrada: sin Original capturado no hay nada que fechar (el tweak ya venia
+    // activado de antes, ver ReversionEstado en TweakRegistry).
+    public void SetAppliedAt(string id, DateTime? when)
+    {
+        lock (_gate)
+        {
+            EnsureLoaded();
+            if (!_entries.TryGetValue(id, out var entry)) return;
+            string nuevo = when is DateTime d ? d.ToString("yyyy-MM-dd HH:mm:ss") : "";
+            if (entry.AppliedAt == nuevo) return; // nada que persistir
+            entry.AppliedAt = nuevo;
             Persist();
         }
     }

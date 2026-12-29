@@ -5,6 +5,586 @@
 
 ---
 
+## Tweaks: marca de recomendado y acciones en masa (106_tweaks_recomendados_y_acciones_masa.txt)
+
+Ultimo corte de codigo del rediseño del tab Tweaks. Puebla el booleano `Recomendado` que el corte
+104 habia agregado vacio, y suma las tres acciones en masa de la cabecera.
+
+### Los 11 recomendados
+
+Los 11 nombres del prompt se cotejaron **uno por uno** contra `TweakRegistry.All` antes de marcar
+nada: coincidieron los 11 exactos, con la categoria esperada en todos. Quedaron marcados —
+**Privacidad (los 6)**: Telemetry, Tasks, SvcDiag, SvcWER, SvcMaps, Cortana · **Segundo plano (3 de
+6)**: SvcSysMain, SvcFax, GameDVR · **Rendimiento (2 de 12)**: MouseAccel, Visual. Los otros 13 del
+tab quedan en `false` y los 3 de Red ni entran: viven en Network, que no tiene acciones en masa.
+
+**Criterio, escrito en el propio registro para que nadie lo revierta por intuicion**: un tweak es
+recomendado si se cumplen las CUATRO condiciones — efecto real y documentado, riesgo bajo de romper
+algo, reversible, y no le quita al usuario una funcion que probablemente quiera. La consecuencia
+deliberada es que la mayoria de Rendimiento no califica: dependen del driver o del equipo (HAGS,
+GPUPrio, PoliticaTermica), piden reinicio (HPET, PageFile) o tienen evidencia floja
+(Win32PrioritySep, GameMode). El conjunto es conservador a proposito.
+
+**Las dos verificaciones pedidas antes de marcar.** *Modo Juego de Windows*: leido el codigo,
+`GameModeEntries()` escribe `AutoGameModeEnabled = 0` y `AllowAutoGameMode = 0` — el tweak
+**DESACTIVA** el Modo Juego, y `GameModeDefaults()` lo confirma restaurando `AutoGameModeEnabled = 1`
+como default de Windows. El nombre no lo aclara (la Descripcion si). No se marco, como pedia el
+prompt. *Superfetch*: `ApplySvcIfSsdAsync` **sigue** condicionado a `SystemInfoService.HasSsd()`, y
+`ReadSvcIfSsdAsync` devuelve `NoAplicable("Requiere un disco SSD.")` sin SSD. Condicion intacta, se
+marco.
+
+**Marca visible**: un punto del color de acento delante del nombre en la card compacta (no otra
+etiqueta de texto: en 76 px ese renglon ya comparte lugar con el badge de REINICIO) y un chip
+"RECOMENDADO" en el encabezado de la ficha, los dos con el criterio en el ToolTip.
+
+### Las tres acciones
+
+Fila propia debajo de los chips de categoria — no en la fila del titulo, donde ya conviven titulo,
+subtitulo y contador global. Jerarquia visual deliberada: **Aplicar recomendados** con el acento
+(`BtnMain`), **Aplicar todos** neutro (`BtnSec`) y **Restablecer todo** en un estilo nuevo,
+`BtnGhostWarn`: sin fondo ni borde en reposo, que solo toma el ambar de advertencia al pasar el
+mouse. No reusa `BtnDanger` a proposito — ese tiene fondo y borde rojos permanentes y competiria
+visualmente con las otras dos, cuando la intencion es la contraria: que la unica destructiva este
+disponible pero no invite.
+
+Un boton sin nada que hacer se **deshabilita con el motivo en el ToolTip** ("Todos los tweaks
+recomendados ya estan aplicados", etc.) en vez de abrir un dialogo vacio. Se recalculan desde
+`UpdateTweaksHeaderCounters`, que ya corre despues del barrido y despues de cada cambio de estado,
+asi que no necesitan disparador propio. Arrancan apagados durante el barrido inicial: deciden
+mirando `_lastKnownTweakState`, que hasta que ese termina esta vacio.
+
+### Confirmacion: se reuso `ConfirmOptimizationDialog`
+
+Ya resolvia el requisito central — recibe `PlanAction(Category, Label, Detail, Impact)`, agrupa por
+categoria y destaca las de impacto alto. Lo unico que no encajaba era el **texto fijo**, que en un
+dialogo de tweaks habria sido falso: el titulo y el boton decian "optimizacion", el resumen decia
+"se aplicaran N acciones" (invalido para restablecer) y el pie afirmaba que los cambios se revierten
+desde Historial, **cosa que no es cierta para los tweaks** (se revierten de a uno desde su card o su
+ficha). Los cuatro textos pasaron a ser parametros opcionales con el valor de siempre como default,
+mas un bloque nuevo para items que NO se van a tocar. `RunLimpiezaAsync`, su unico caller hasta
+ahora, no cambio ni una linea. Se sumo "Segundo plano" al array de orden de grupos —es categoria
+real de `TweakDefinition` desde el corte 102 y sin eso caia al final por el fallback— para que el
+dialogo liste en el mismo orden que las secciones del tab.
+
+**Impacto alto** = requiere reinicio, o es uno de los 7 sin valor de fabrica. Lo segundo se evalua
+por `RestablecerDefaultAsync == null` y no por `EstadoReversion`: es una propiedad **estable del
+tweak**, mientras que el estado del momento diria "sin vuelta atras" de un candidato a aplicar que
+va a capturar su original en cuanto se aplique. El resumen dice ademas cuantos requieren reinicio.
+
+**Restablecer todo** parte los aplicados en los tres casos del corte 105 y lo dice, porque prometen
+cosas distintas: los de **estado 1** se listan como *"Revertir · Vuelve al valor que tenias antes de
+que WinBoost lo aplicara"*; los de **estado 2** como *"Valor de fabrica · No hay un valor original
+guardado, se escribe el default de Windows, que puede no ser el que tenias"*; y los de **estado 3**
+NO se listan como si fueran a cambiar — van al bloque aparte "Quedan como estan: sin vuelta atras
+automatica". Si TODO lo aplicado esta en estado 3, no se abre ningun dialogo: se informa y listo.
+
+### Ejecucion: SECUENCIAL
+
+El barrido de LECTURA del corte 102 es paralelo y esta bien que lo sea; escribir es otra cosa.
+Varios tweaks salen a procesos externos que comparten estado global: `Power` y `FastStartup` llaman
+los dos a `powercfg /hibernate`, y `Power` hace `/setactive` mientras `PoliticaTermica` hace
+`/setacvalueindex SCHEME_CURRENT ... + /setactive SCHEME_CURRENT` — en paralelo se pisan y gana el
+ultimo en terminar, sin ningun error visible. `HPET` corre tres `bcdedit` cuyo orden importa. Y
+todos escriben el mismo `tweak_state.json` a traves de un unico lock, asi que en paralelo se
+serializarian igual, con contencion en vez de velocidad. El ahorro serian segundos sobre una accion
+que el usuario dispara a mano una vez; la correccion vale mas.
+
+**Progreso**: se reusa el mecanismo que la app ya tiene para operaciones largas — `App.Worker`
+(lock `IsRunning` + cancelacion) con el overlay de Consola, su barra y su log en vivo, igual que
+TRIM/Desfrag y bloatware. Ademas de mostrar el avance, ese overlay es modal: tapa el tab y evita que
+el usuario toque un toggle individual en medio del lote. La UI no se bloquea porque cada
+`AplicarAsync` hace su trabajo pesado en `Task.Run`. La cancelacion se chequea **solo entre tweaks**,
+nunca en el medio de uno: cortar a la mitad de un Aplicar dejaria el tweak escrito a medias y sin su
+original capturado.
+
+**Fallo parcial**: cada tweak va en su propio resultado y un fallo no corta el lote. Al final se
+informa `"X de N completados, Y con problemas"` con el motivo de cada fallo en la Consola, el chip
+del overlay en "Completado con errores" y un toast. **Nunca se reporta exito global si algo fallo**,
+y el conteo sale de lo que realmente paso: "sin excepcion" no cuenta como exito — si el tweak quedo
+sin prender (clave protegida por ACL, `NoAplicable` sobrevenido) se cuenta como fallo con su motivo.
+
+**La ejecucion en masa NO tiene camino propio.** Cada tweak pasa por `ApplyTweakAsync` /
+`RevertTweakAsync` / `ResetTweakToDefaultAsync`, los mismos metodos que el toggle de la card
+(verificado: `def.AplicarAsync()` y `def.RevertirAsync()` aparecen en un solo lugar cada uno en todo
+el code-behind). De eso dependen tres cosas que un atajo habria roto: el guard
+`if (!HasEntry(id))` que protege el valor original vive dentro de cada `AplicarAsync`; el refresco de
+la fecha del corte 105 esta en `ApplyTweakAsync`; y el refresco de la UI —card, contadores de
+cabecera, barras por categoria, ficha y contador del Home— cuelga de `UpdateTweakCardUi`, que esos
+metodos llaman con el estado **releido del sistema**, no con el que se esperaba.
+
+### Verificacion
+
+`dotnet build`: 0 errores, 0 warnings. Exactamente 11 recomendados, ninguno de Red (6 Privacidad /
+3 Segundo plano / 2 Rendimiento). Los 27 tweaks presentes y el reparto sin cambios (Rendimiento 12,
+Privacidad 6, Segundo plano 6, Red 3). Los 12 llamados a `SaveOriginal` siguen todos bajo
+`if (!App.TweakState.HasEntry(id))`. Ninguna de las tres acciones alcanza `EjecutarMasivoAsync` sin
+un `ShowDialog() != true` delante.
+
+---
+
+## Tweaks: honestidad sobre la reversion y semantica de la fecha (105_tweaks_reversion_honesta_y_fecha.txt)
+
+Cierra las dos cosas que el corte 104 relevo y dejo abiertas. **No cambia ninguna logica de
+aplicacion ni de reversion**: lo que faltaba no era logica, era decir lo que ya pasaba.
+
+**El guard que protege el valor original NO se toco.** Los 12 llamados a `SaveOriginal` del registro
+siguen todos bajo `if (!App.TweakState.HasEntry(id))`, verificado uno por uno; el escritor de fecha
+nuevo ni siquiera menciona el campo `Original`, y `SaveOriginal` sigue siendo el unico lugar de todo
+el proyecto que lo escribe. Capturar el original durante el barrido habria guardado el valor **ya
+modificado** como si fuera el del usuario: corrupcion silenciosa de lo unico que sostiene el undo.
+
+### Los tres estados de reversion (`Services/TweakRegistry.cs`)
+
+`ReversionEstado` + `EstadoReversion(def)`. No es una clasificacion nueva: es la que el codigo ya
+aplicaba de hecho (el guard `HasEntry` de cada `RevertirAsync` y la condicion de visibilidad del
+boton de restablecer), que hasta ahora no tenia nombre y por eso no se podia decir en la UI. Se
+calcula **leyendo el almacen y la disponibilidad del restablecer**, nunca contra una lista fija de
+Ids: si mañana un tweak gana o pierde `RestablecerDefaultAsync`, esto lo sigue solo.
+
+- **Estado 1 — `ConOriginal`**: WinBoost lo aplico y guardo que habia antes. La ficha muestra el
+  bloque "Original / Resultante" como ya lo hacia. Es el unico caso en que "Revertir" hace algo.
+- **Estado 2 — `SinOriginalConDefault`**: el ajuste ya venia activado; queda el valor de fabrica.
+- **Estado 3 — `SinVueltaAtras`**: ya venia activado y ademas no hay default defendible.
+
+En la ficha, el pie pasa a tener un bloque de aviso (ambar, tratamiento de **aviso y no de error**:
+es una limitacion real de la herramienta, no algo roto ni culpa del usuario) que reemplaza al texto
+fijo que antes acompañaba al boton. Solo aparece con el tweak **aplicado** —si esta en Off no hay
+nada que deshacer— y nunca en el estado 1, donde el bloque del cuerpo ya cuenta a que se vuelve.
+
+### Fin del no-op silencioso (`RevertTweakAsync`)
+
+Antes: se llamaba a `RevertirAsync`, que devolvia sin hacer nada por su guard, y recien despues la UI
+se enteraba releyendo el estado y avisaba en ambar. El usuario veia el switch volver solo a On sin
+entender por que. Ahora el corte se hace **antes de ejecutar nada**, y la app explica y ofrece la
+accion que si existe (estado 2) o informa que no hay ninguna (estado 3).
+
+**Mecanismo de aviso reutilizado: `MessageBox`**, el mismo que `ResetTweakToDefaultAsync` usa desde
+el prompt 71 para el caso hermano. No se invento un dialogo nuevo. Los otros dos mecanismos de la app
+se descartaron con motivo: `ShowToast` es efimero y **no puede ofrecer una accion** (no tiene
+botones), que es justo lo que hace falta en el estado 2; y `ConfirmOptimizationDialog` es una ventana
+propia atada al plan de Limpieza (lista de items + resumen), no un aviso generico. En el estado 2 el
+dialogo trae el aviso completo y encadena directo al restablecer con `confirmar: false`, para no
+mostrar dos MessageBox seguidos diciendo lo mismo.
+
+**Los dos caminos quedaron unificados sin duplicar nada**: el corte vive en `RevertTweakAsync`, que
+es el unico camino de reversion de toda la app —el toggle de la card compacta, el de la card ancha de
+Network y el de la ficha llaman todos ahi—. Los textos de los estados 2 y 3 son dos constantes unicas
+compartidas por el aviso del pie y por el dialogo: si divergieran, la app se contradiria a si misma.
+
+### Restablecer a default para los 7 sin vuelta atras: ninguno califica
+
+Lista verificada contra el codigo (no contra el prompt): son exactamente **TCP, GPUPrio, GameDVR,
+SvcFax, Power, Win32PrioritySep, PoliticaTermica** — los 7 sin `RestablecerDefaultAsync`, que
+coinciden con los 7 "Riesgoso" del mapeo del prompt 57 (`docs/ARQUITECTURA_TWEAKS.md` 7.7, revisado
+por Tomy, que eligio la opcion A: construir la accion solo para los 20 "Seguro").
+
+Aplicando el criterio del prompt 105 —implementar **solo** donde el valor de fabrica sea inequivoco y
+seguro— **ninguno de los 7 califica**. Motivo concreto de cada uno:
+
+- **TCP** — el caso mas claro, y ahora con evidencia de runtime. `LeerEstadoAsync` es
+  `CheckTcpTuning()`, que mira **un solo parametro: RSS**. El default de fabrica de RSS **es**
+  `enabled`, que es exactamente lo que el tweak aplica, asi que **ningun reset honesto puede llevarlo
+  de On a Off**: el boton se veria hacer nada. Verificado en esta maquina — RSS `enabled`,
+  autotuning `normal`, Fast Open `enabled`, y **"Chimney Offload State" ni siquiera aparece en la
+  salida de `netsh`**, tal como 7.7 anticipaba. Ademas Fast Open cambio de valor de fabrica entre
+  builds. (Efecto lateral que queda anotado, fuera de alcance: por lo mismo, este tweak reporta On en
+  una maquina de fabrica que nadie toco.)
+- **GPUPrio** — la key `...\Multimedia\SystemProfile\Tasks\Games` viene poblada de fabrica, asi que
+  borrar no es volver al default; y los 5 valores exactos varian segun fuente y version, sin tabla
+  oficial de Microsoft. No hay un valor unico que escribir.
+- **GameDVR** — mezcla dos mecanismos con confianza dispar: `AllowGameDVR` (politica HKLM) si tiene
+  un default inequivoco (ausente), pero los 3 valores de `HKCU\System\GameConfigStore` no, y ademas
+  dependen de cuando se inicializo Game Bar en esa cuenta. Un reset parcial de solo el valor seguro
+  **dejaria el tweak reportando Off con 3 de sus 4 valores todavia tweakeados**: el usuario creeria
+  haber deshecho algo que no deshizo. Eso es peor que el estado 3.
+- **SvcFax** — mismo problema de reset parcial: `Fax` es `Manual` de fabrica sin duda, pero
+  `RemoteRegistry` cambio de default entre versiones (`Disabled` en Win10/11 modernos por
+  endurecimiento, `Manual` en los viejos). Resetear solo `Fax` bastaria para que el tweak reporte Off
+  dejando `RemoteRegistry` deshabilitado y sin vuelta.
+- **Power** — `standby-timeout-ac` no tiene ningun valor universal (varia por fabricante y tipo de
+  equipo; por eso el propio tweak captura el original real desde el prompt 51). Existe un comando que
+  restaura sin conocer el valor, `powercfg -restoredefaultschemes`, pero **borra todos los planes
+  personalizados y las modificaciones del OEM**: destruye configuracion del usuario mucho mas alla
+  del alcance de este tweak.
+- **Win32PrioritySep** — no hay consenso sobre el default exacto de fabrica; el propio registro ya
+  reemplazo un preset por otro (0x24 → 0x28) por falta de un default unico mejor.
+- **PoliticaTermica** — no existe un "default de Windows": cada plan trae su propio `ACSettingIndex`
+  y los OEM lo personalizan. Se probo la unica via que habria dado un default real y publicado por
+  Windows, `...\Control\Power\PowerSettings\<setting>\DefaultPowerSchemeValues`: **en esta maquina esa
+  clave no existe para el ajuste de politica termica**, asi que ni siquiera hay de donde leerlo.
+
+Los 7 quedan en estado 3, que ahora se dice explicitamente en vez de manifestarse como un toggle que
+vuelve solo. Queda anotado que GameDVR y SvcFax admitirian un reset **por sub-valor** con confianza
+distinta por valor —es la nota de implementacion del Grupo A en 7.7 y la opcion B de esa decision—,
+pero eso es una decision de producto de Tomy, no algo para tomar de arriba en este corte.
+
+### Semantica de la fecha (`Services/TweakStateStore.cs`)
+
+`SetAppliedAt(id, DateTime?)`, escritor de **solo fecha**, deliberadamente separado de `SaveOriginal`
+por el motivo del encabezado. La fecha pasa a significar **la ultima aplicacion vigente**:
+
+- Se **refresca en cada aplicacion exitosa** (`ApplyTweakAsync`, solo si el tweak quedo realmente en
+  On: fechar una aplicacion que no prendio seria mentir). Se hace en el embudo de la UI y no dentro
+  de cada `AplicarAsync` justamente para no tocar el guard de esos 27 metodos.
+- **Al revertir se limpia la fecha, pero NO se borra la entrada.** `TweakStateStore.Remove` sigue sin
+  ningun caller, y a proposito: la entrada guarda el `Original` real del usuario, que es la unica
+  copia que existe en todo el sistema. Un `Off` de `LeerEstadoAsync` **no prueba** que se haya
+  restaurado cada valor —varios lectores son proxies parciales declarados, el de TCP mira solo RSS—,
+  asi que borrarla dejaria al usuario sin nada a lo que volver si el revert se aplico a medias.
+  Ademas mantiene el tweak en el estado 1, que es la verdad: WinBoost si sabe que habia antes.
+- Con esa semantica ya es honesto el **tiempo relativo**, que reemplaza al formato absoluto que el
+  corte 104 habia elegido justamente porque la fecha vieja podia ser de una aplicacion ya deshecha.
+  La fecha exacta queda a un hover (ToolTip). Redondeo en español sin abreviaturas, con "recien" por
+  debajo del minuto para no imprimir nunca "hace 0 minutos", y singular/plural correcto en minutos,
+  horas, dias, meses y años. Una fecha futura (reloj del equipo corrido) tambien cae en "recien" en
+  vez de imprimir un negativo.
+
+### Verificacion
+
+`dotnet build`: 0 errores, 0 warnings. Los 27 tweaks siguen presentes y el reparto por categoria no
+cambio (Rendimiento 12, Privacidad 6, Segundo plano 6, Red 3). Revertir un tweak **con** original
+capturado sigue siendo exactamente el mismo camino de antes: el corte nuevo solo dispara cuando
+`HasEntry` es false, que es justo el caso que ya era un no-op.
+
+---
+
+## Tweaks: campos nuevos y ficha de detalle (104_tweaks_campos_y_ficha_detalle.txt)
+
+Segundo corte del rediseño del tab Tweaks. El 102 dejo la estructura visual (secciones por
+categoria con grilla de cards compactas); este agrega la ficha que se abre al hacer clic en una
+card, y los campos que esa ficha necesita.
+
+**El contenido de los campos nuevos queda PENDIENTE**: son entre 66 y 81 textos que van en cortes
+posteriores, en tandas. Este corte agrega los campos **vacios** y una ficha escrita para verse
+completa con ellos vacios, que era el requisito y no un detalle.
+
+### Campos nuevos en `TweakDefinition` (`Services/TweakRegistry.cs`)
+
+Cuatro, todos opcionales y sin poblar en ninguno de los 27 tweaks: `DescripcionLarga`
+(no reemplaza a `Descripcion`, conviven y la corta es el fallback de la ficha), `Advertencia`
+(la seccion solo se dibuja si tiene contenido), `Recomendado` (alimenta la accion de aplicar
+recomendados de un corte posterior; en este corte **no se usa en la UI**) y `ObjetivoTecnicoManual`.
+Van despues de `RestablecerDefaultAsync` y todos con valor por defecto, asi que las 27 definiciones
+existentes no cambian ni un caracter.
+
+De paso se corrigio el comentario stale que el corte 103 reporto: la cabecera de la Tanda 4 decia
+"Cierra la categoria Servicios (7/7)", del reparto por mecanismo que el 102 retiro. Ahora dice que
+cierra la **familia de mecanismo** "servicios de Windows" (7 tweaks) y que esos 7 hoy estan
+repartidos entre Privacidad y Segundo plano segun su intencion.
+
+### Objetivo tecnico derivado por codigo
+
+`TweakRegistry.DerivarObjetivo(def)` devuelve que toca un tweak sin ningun texto escrito a mano,
+para las dos familias en las que eso ya esta declarado como dato en el propio registro:
+
+- **Declarativos de registro (12)**: hive, subkey, nombre de valor, tipo y valor objetivo, leidos de
+  los mismos `*Entries()` que usa `Aplicar`. `Visual` se deriva con la MISMA condicion de RAM que
+  usa su Apply, para listar lo que ese equipo va a tocar de verdad y no un superconjunto.
+- **Servicios (7)**: la lista de nombres de servicio, con el tipo de inicio resultante.
+- **Imperativos (8)**: `Tasks`, `TCP`, `PageFile`, `HPET`, `FastStartup`, `Nagle`, `Power`,
+  `PoliticaTermica`. No hay nada declarativo que leer: usan `ObjetivoTecnicoManual`, hoy vacio, y la
+  ficha degrada omitiendo la seccion entera.
+
+`Nagle` y `FastStartup` quedaron fuera de la derivacion con motivo, aunque toquen el registro: la
+lista de claves de Nagle es dinamica (una subkey por adaptador con IP DHCP, enumerada en vivo) y
+derivarla exigiria leer el registro para poder dibujar la ficha; de FastStartup solo la mitad es
+declarativa (`HiberbootEnabled`), la otra mitad es `powercfg /hibernate off`, que apaga la
+hibernacion de toda la maquina — derivar solo la mitad visible diria menos de lo que el tweak hace.
+
+Es un `switch` por `Id` y no un campo nuevo en `TweakDefinition` porque el vinculo definicion →
+entries hoy pasa por lambdas (`() => ApplyRegEntriesAsync("GameDVR", GameDvrEntries())`), que no son
+inspeccionables; un campo obligaria a repetir el array en cada definicion, que es exactamente la
+duplicacion que se quiere evitar. El switch llama a los mismos metodos que usa Apply, asi que la
+fuente de verdad sigue siendo una sola.
+
+### Fecha de aplicacion expuesta (`Services/TweakStateStore.cs`)
+
+`ReadAppliedAt(string id)` — el store ya persistia `AppliedAt` desde el piloto pero no habia forma
+de leerlo (solo existia `ReadOriginal<T>`, que devuelve el valor original). Parseo con el formato
+exacto e invariante con el que lo escribe `SaveOriginal`. **No se cambio CUANDO se escribe**: sigue
+siendo solo la primera aplicacion (ver "Preguntas relevadas" abajo).
+
+### Formateador de "Original → Resultante"
+
+`TweakRegistry.CompararOriginal(def)`. El store no impone un shape: cada tweak guarda el original
+con la forma que le sirve. Se resolvieron las **12 formas reales** que hay hoy, leidas del codigo:
+`string?[]` (11 tweaks de registro), `int?[]` (Telemetry), `SvcOriginal` (SvcDiag),
+`Dictionary<string,SvcOriginal>` (los otros 6 de servicios), `Dictionary<string,NagleOriginal>`,
+`Dictionary<string,string?>` (elementos BCD de HPET), `Dictionary<string,bool>` (Tasks),
+`FastStartupOriginal`, `PageFileBackup`, `PowerOriginal`, `int?` (PoliticaTermica) y `string`
+(salida cruda de netsh, TCP).
+
+- Los tipos de inicio de servicio se muestran en palabras. `SvcStartValues` es texto → numero y
+  **no se invirtio por valor**: no es inyectiva ("Auto" y "AutoDelayed" son los dos el 2), asi que
+  un diccionario invertido perderia justo esa distincion. Se mapea por la misma clave de texto, y
+  el numero crudo que se muestra sale de esa tabla, no de una constante escrita a mano.
+- Sin equivalente claro en palabras se muestra el valor **crudo**: un numero honesto es preferible a
+  una traduccion inventada. Mismo criterio para los GUID (plan de energia, adaptadores de Nagle):
+  resolverlos a nombre exigiria I/O para dibujar la ficha.
+- **TCP es el caso limite**: su respaldo es el texto crudo de `netsh int tcp show global`, con
+  acentos ya corrompidos por el codepage de consola y etiquetas localizadas. Se reusa el mismo
+  reconocimiento por linea que ya usa `RevertTcpAsync` (validado bilingue, fix 39) pero con una
+  variante que devuelve `null` en vez de caer al fallback: en el revert el fallback es un mal menor
+  razonable (hay que escribir algo), pero mostrarlo en la ficha como si fuera "lo que tenias" seria
+  mentir. La fila solo aparece si el parametro se reconocio de verdad — "Chimney Offload State" no
+  aparece en Windows moderno en ningun idioma (deprecado), asi que normalmente su fila no existe, y
+  eso es correcto. Si no se reconoce ninguno, la ficha lo dice.
+- Cuando una forma no se puede interpretar la ficha lo dice; nunca muestra filas vacias.
+
+### Ficha de detalle (`MainWindow.xaml` + `MainWindow.xaml.cs`)
+
+Se abre al hacer clic en una card compacta, **superpuesta** con scrim propio dentro del tab (no
+sobre la ventana entera, asi el sidebar sigue navegable) y sin reacomodar las secciones: con 3
+secciones y grilla de 4 columnas, abrir un panel en el flujo movia toda la pantalla en cada click.
+No hace falta excluir el toggle a mano: `ButtonBase` marca el click como `Handled`, asi que no
+burbujea hasta la card.
+
+Seis bloques, en orden: encabezado (glifo e identidad de color de la categoria, nombre, chip de
+categoria, chip de reinicio si corresponde, cerrar) · barra de estado con la fecha absoluta si esta
+aplicado · **Que hace** · **Que cambia** · **Advertencia** · pie con el toggle.
+
+La barra de estado se **enlaza** (Binding) al TextBlock de estado de la card en vez de copiar su
+texto: los cuatro escritores de estado (`UpdateTweakCardUi`, `ApplyTweakAsync`, `RevertTweakAsync`,
+`ResetTweakToDefaultAsync`) escriben ahi, y con la ficha abierta la card queda tapada por el scrim.
+Sin esto, tocar el toggle de la ficha en un tweak sin Original capturado dejaba al usuario viendo
+como el switch volvia solo a On sin ninguna explicacion. Con el Binding la ficha sigue todos esos
+mensajes, incluidos los de error, sin tocar ninguno de los cuatro.
+
+El toggle de la ficha llama a los **mismos** `ApplyTweakAsync`/`RevertTweakAsync` que el de la card
+—no hay un segundo camino de aplicacion— y los dos se sincronizan solos porque `UpdateTweakCardUi`
+es el unico embudo por el que pasa todo render de card, y ahora tambien refresca la ficha si esta
+mostrando ese tweak.
+
+**"Restablecer a default de Windows" se mudo de la card a la ficha.** En el 102 habia quedado en la
+card compacta como un boton de 10 px con un glifo y el aviso de ~200 caracteres escondido en un
+ToolTip, que era la unica forma de meterlo en 76 px de alto. En el pie de la ficha hay lugar para el
+aviso completo a la vista, que es lo que esa accion necesita: no restaura lo que el usuario tenia,
+escribe el valor de fabrica. La card queda mas limpia. Sus tres condiciones de visibilidad no
+cambian (lo soporta + esta On + no hay Original capturado). La card **ancha del tab Network no
+cambia**: sigue con su panel de reset propio, porque Network no tiene ficha.
+
+**Degradado con todo vacio**, que es como queda este corte: "Que hace" cae en la `Descripcion` corta
+de siempre, que es una frase completa y bien formada — no hay hueco ni encabezado huerfano. "Que
+cambia" se dibuja para los 18 tweaks del tab con objetivo derivado y se **omite entero** para los 6
+imperativos (`Tasks`, `PageFile`, `HPET`, `FastStartup`, `Power`, `PoliticaTermica`), sin dejar un
+encabezado vacio. "Advertencia" no se ve en ningun tweak todavia. El alto es `MaxHeight` y no fijo,
+asi que la ficha se encoge a lo que realmente tiene.
+
+### Preguntas relevadas (NO resueltas — decisiones de producto pendientes)
+
+**1. Tweaks sin valor original capturado.** Pueden caer **los 27**, sin excepcion: `SaveOriginal` es
+el unico que escribe el original y todos los `AplicarAsync` lo llaman bajo `if (!HasEntry(id))`, asi
+que si el tweak ya venia On el usuario nunca prende el toggle y nunca se captura nada. Hoy revertir
+en ese caso **no falla ni hace nada**: `RevertirAsync` es un no-op (guard `HasEntry`, o el
+equivalente `original is null` en TCP/PageFile), la UI relee el estado real, lo encuentra todavia On
+y `RevertTweakAsync` lo dice en ambar. De los 27, **20 tienen "Restablecer a default de Windows"**
+como unica vuelta atras y **7 se quedan sin ninguna**: TCP, GPUPrio, GameDVR, SvcFax, Power,
+Win32PrioritySep, PoliticaTermica. Para distinguir quien lo aplico existe `HasEntry(id)` — que es
+justo lo que ya usa la UI para decidir el boton de restablecer — y el flag `AppliedByWinBoost`, pero
+ninguno de los dos es prueba: el store vive en `%USERPROFILE%\.OptimizarPC\tweak_state.json`,
+borrarlo o cambiar de perfil pierde la distincion, y las aplicaciones hechas desde el tab Optimizar
+clasico (retirado en el 66) nunca escribieron ahi.
+
+**2. Semantica de la fecha.** Confirmado contra el codigo: `SaveOriginal` es el **unico** escritor de
+`AppliedAt`, y como todos los Aplicar lo llaman bajo `if (!HasEntry(id))`, la fecha es la de la
+primera aplicacion y **no se refresca al reaplicar tras revertir**. Revertir **no borra** la fecha:
+solo llama `SetAppliedByWinBoost(id, false)`, que muta ese flag y vuelve a persistir; `Remove(id)`
+existe pero **no tiene ni un solo caller en todo el proyecto**. Refrescarla en cada aplicacion
+necesitaria un setter nuevo solo-fecha: reusar `SaveOriginal` pisaria el Original con el valor **ya
+tweakeado**, que es exactamente la corrupcion que el `if (!HasEntry)` existe para evitar. **No hay
+ningun otro consumidor** de `AppliedAt` (este corte agrego el primer lector). Por eso la ficha la
+muestra en formato absoluto y nunca como tiempo relativo.
+
+### Verificacion
+
+`dotnet build`: 0 errores, 0 warnings. Los 27 tweaks siguen presentes y el reparto por categoria no
+cambio (Rendimiento 12, Privacidad 6, Segundo plano 6, Red 3). La ficha se cierra de verdad al salir
+del tab (`_tweakDetailDef` a null y los Bindings soltados), no solo se oculta.
+
+---
+
+## Documentacion: sync tras la recategorizacion de tweaks del corte 102 (103_sync_docs_recategorizacion.txt)
+
+Corte de solo documentacion. El corte 102 dejo dos documentos describiendo un estado que ya no
+existe, y uno de ellos lo hacia con el sello de "estado real de hoy" que le pone `CLAUDE.md`. El
+reparto se releyo **del codigo**, contando las asignaciones una por una: Rendimiento 12, Privacidad
+6, Segundo plano 6, Red 3.
+
+### `docs/ARQUITECTURA_TWEAKS.md`
+
+- **Seccion 1**: el agrupamiento de 4 grupos que describia ("Sistema y Rendimiento: 10",
+  "Servicios Innecesarios: 7"...) era el de la **pestaña Optimizar**, retirada en el corte 66, pero
+  estaba en presente ("en la UI actual"). Se aclara que esos grupos ya no existen y se apunta a 7.1.
+- **Seccion 7.1** (la que `CLAUDE.md` señala como fuente de verdad): se agrego el reparto vigente
+  con sus conteos reales, **el criterio de categorizacion por INTENCION** —para que le sirve al
+  usuario, no que toca por dentro— y la clase de constantes `TweakCategoria`. El criterio queda
+  escrito explicitamente porque es la razon por la que desaparecio "Servicios" como categoria: era
+  un mecanismo, no un objetivo, y partia un mismo proposito del usuario en dos grupos segun como
+  estuviera implementado. Sin eso, nada impide que alguien la reintroduzca.
+- **Seccion 7.2**: la columna "Categoria original" **no se toco** — es historica por construccion
+  (el grupo que el tweak tenia antes de migrar es lo que le da sentido a la columna de destino). Se
+  agrego una nota arriba de la tabla para que no se lea como la categoria actual.
+- **Desync ajeno a las categorias encontrado en la seccion 7**, tambien corregido: el modelo de
+  datos de 7.1 enumeraba los campos de `TweakDefinition` **sin `RestablecerDefaultAsync`**, agregado
+  en el corte 71.
+
+Las secciones 3.1 y 3.4 conservan sus titulos con los nombres viejos: son el inventario historico
+del analisis previo a implementar, ya enmarcado como tal por la cabecera del documento y ahora
+tambien por la seccion 1.
+
+### `CLAUDE.md`
+
+Dos correcciones, sin agregar contenido: la nota de Tuning Avanzado ubicaba Scheduler de CPU, HAGS
+y Politica termica en `"Sistema y Rendimiento"` (ahora `Rendimiento`), y la descripcion del tab
+Network decia que el filtro compara contra el literal `Categoria=="Red"` (ahora
+`Categoria == TweakCategoria.Red`). Las referencias a las secciones 7 y 7.2 de
+`ARQUITECTURA_TWEAKS.md` siguen siendo validas: no hubo renumeracion.
+
+### `README.md`
+
+Los tres bullets de la seccion Tweaks agrupaban por **mecanismo** (Registro / Servicios / Sistema),
+que es justo el criterio que el corte 102 abandono. Se re-agruparon por las tres categorias reales
+con sus conteos.
+
+### Falsos positivos identificados y NO tocados
+
+Conviven en el proyecto otros universos de "categoria" con nombres iguales o parecidos:
+`SystemInfoService.AuditDefs` y la malla de salud del Home (17 checks en Rendimiento / Privacidad /
+Red / **Servicios**, incluido el bullet del `README.md` que los describe), `PlanAction.Category` y
+su array de orden en `ConfirmOptimizationDialog`, `DetectedApp.Category` del bloatware, la columna
+"Categoria" de la tabla 7.7 (que ahi significa Seguro/Riesgoso), la "Familia 2 — Servicios de
+Windows" de la seccion 2 (mecanismo de lectura, no categoria), los nombres de tweaks que contienen
+la palabra ("Servicios de Xbox Live", "Servicios de Mapas y Geolocalizacion", "Servicios de Fax y
+Registro remoto") y las etiquetas de log de `OptimizationService`/`BackupService`/`SnapshotService`.
+`docs/CHANGELOG.md` mantiene sus menciones: es registro de epoca.
+
+### Residuo reportado, fuera del alcance de este corte
+
+`src-csharp/WinBoost/Services/TweakRegistry.cs` tiene un comentario stale — "Cierra la categoria
+Servicios (7/7)" — que quedo del reparto viejo. No se toco porque este corte es de solo
+documentacion y el prompt excluye explicitamente el registro de tweaks.
+
+Sin cambios de codigo, XAML ni scripts.
+
+---
+
+## Tab Tweaks: recategorizacion por intencion, barrido en paralelo y estructura por secciones (102_tweaks_recategorizacion_y_estructura.txt)## Tab Tweaks: recategorizacion por intencion, barrido en paralelo y estructura por secciones (102_tweaks_recategorizacion_y_estructura.txt)
+
+Primer corte del rediseño del tab Tweaks. La ficha de detalle y las acciones en masa quedan para
+cortes posteriores.
+
+### Recategorizacion por intencion
+
+Las categorias viejas mezclaban dos criterios: unas decian **para que sirve** el tweak
+(Rendimiento, Privacidad) y otras **que toca por dentro** (Servicios), asi que un mismo objetivo del
+usuario quedaba repartido segun el mecanismo. Las nuevas categorizan por **intencion**; el mecanismo
+pasa a ser cosa de la ficha, no de la categoria.
+
+- **Rendimiento (12)**, **Privacidad (6)**, **Segundo plano (6)** y **Red (3, sin cambios)**.
+  Desaparecen "Servicios" y "Sistema y Rendimiento".
+- Los 27 nombres del prompt se verificaron **caracter por caracter** contra el campo `Nombre` de
+  `TweakRegistry.All`: coincidencia exacta, sin sobrantes ni faltantes. **16 de los 27** cambiaron de
+  categoria (7 a Rendimiento, 3 a Privacidad, 6 a Segundo plano).
+- **Los nombres dejan de ser strings literales sueltos**: clase `TweakCategoria` con cuatro
+  constantes, usada en las 27 definiciones y en los dos filtros. La superficie era chica (27
+  asignaciones + 2 comparaciones), asi que centralizar salio barato y cierra el hueco de que un
+  renombre a medias no diera error de compilacion, solo una pestaña vacia o duplicada en silencio.
+
+Barrido exhaustivo de literales de categoria en todo `src-csharp`: **solo dos** comparaciones
+funcionales sobre `TweakDefinition.Categoria`, las dos contra `"Red"`, en `LoadTweaksTabAsync` y
+`LoadNetworkTabAsync`; ambas migradas a `TweakCategoria.Red`. El riesgo real no era un falso
+negativo sino un **falso positivo**: conviven otros tres universos de "categoria" que reusan los
+mismos nombres — `SystemInfoService.AuditDefs` (los 17 checks del health score del Home),
+`PlanAction.Category` y `DetectedApp.Category` del bloatware — mas dos falsos amigos del grep
+(`"Scheduling Category"`, que es un valor del registro de Windows, y `PerformanceCounterCategory`,
+que es del BCL). Se toco **unicamente** el registro de tweaks: `SystemInfoService.cs` quedo intacto.
+
+### Barrido de estado en paralelo
+
+`LoadTweaksTabAsync` pasa de `foreach` con `await` a `Task.WhenAll`, el mismo patron que ya usaba
+`UpdateActiveTweaksCardAsync` del Home. **Medido en runtime con instrumentacion temporal, ya
+removida** (24 tweaks, 12 nucleos): **592 ms secuencial contra 116 ms en paralelo en frio (x5,1)**,
+y ~240 contra ~115 ms con las cachés del sistema calientes (x2,1). Lo que domina son las lecturas
+que lanzan un proceso externo: `Power` ~103 ms (powercfg) y `HPET` ~57 ms (bcdedit); secuencialmente
+se suman, en paralelo se solapan.
+
+Manejo de errores **mejorado**, no solo preservado: cada lectura va en su propio `try/catch` en vez
+de una envoltura alrededor del `WhenAll` — con una sola envoltura, una excepcion abortaria el
+conjunto y dejaria las 24 cards sin sincronizar, peor que el `foreach` anterior, que al menos dejaba
+sincronizadas las previas. Una lectura fallida **no** se reporta como `NoAplicable` (eso deshabilita
+el toggle y dejaria al usuario sin poder tocar un tweak que si soporta, solo porque un powercfg
+tardo de mas): la card dice "No se pudo leer el estado." con el toggle habilitado, y no ensucia
+`_lastKnownTweakState`. `Task.WhenAll` preserva el orden de entrada, y ademas el pareo se hace por
+`Id`, asi que el orden de las cards no depende del orden de finalizacion.
+
+### Estructura visual
+
+- **Cabecera FUERA del ScrollViewer**, en una fila `Auto` de un `Grid` nuevo. Si hubiera quedado
+  adentro, apenas un chip llevara el scroll hasta "Segundo plano" la cabecera se iria de pantalla y
+  los otros dos chips dejarian de ser alcanzables. Lleva el contador global de aplicados y una fila
+  con las tres categorias, cada una con su contador propio y una barra segmentada con un segmento
+  por tweak. Los chips **navegan** a su seccion (`BringIntoView`), no filtran.
+- **Secciones** en orden Rendimiento / Privacidad / Segundo plano, cada una con encabezado (icono,
+  nombre, contador y barra segmentada) y una `UniformGrid` de **4 columnas**.
+- **Cards compactas de 76 px de alto fijo** (`BuildCompactTweakCard`, nuevo), que **conviven** con
+  `BuildTweakCard`: la card ancha con descripcion sigue siendo la del tab Network, sin tocar. Las
+  dos comparten `_tweakCardRefs` y `UpdateTweakCardUi`. Nombre de hasta dos lineas con recorte y
+  tooltip, fila de estado + toggle, marca de agua del glifo de la categoria dentro de un `Canvas`
+  (tamaño deseado 0,0: no afecta la medicion). El aviso de reinicio pasa de un bloque de texto fijo
+  a un badge corto "REINICIO" con el texto completo en el tooltip.
+- Identidades reusadas tal cual de las cards de Salud del Home: verde `#22C55E`, ambar `#F59E0B` y
+  el violeta `#A855F7` de la card de Servicios, que es la mas cercana en contenido a Segundo plano.
+  No se invento ningun color.
+- **Dos medidas de runtime dirigieron el diseño**: el `ToggleSwitch` de WPF-UI 4.3.0 mide **20 px de
+  alto** (por eso 76 cierra) y **96 px de ancho con `OnContent`/`OffContent` contra 40 sin ellas**;
+  se le sacaron las etiquetas, que ademas duplicaban el texto de estado que ya esta a la izquierda.
+
+### Presupuesto vertical (medido, no estimado)
+
+Cabecera **92 px**, ScrollViewer **564 x 1030 px**, card real **236 x 76 px**, contenido total
+**753 px**. Entran sin scrollear la seccion Rendimiento completa (3 filas) y Privacidad completa
+(2 filas) — **5 de las 7 filas**; Segundo plano queda a un chip o a un scroll de distancia. El
+scroll se conserva, como pedia el corte.
+
+### El boton "Restablecer a default de Windows" se conserva, en otra forma
+
+El `StackPanel` de aviso + boton mide del orden de 90 px: es fisicamente imposible dentro de una
+card de 76. En vez de eliminarlo o diferirlo, se conservo la **funcion**: un boton chico con el
+aviso integro en el `ToolTip`. `UpdateTweakCardUi` no cambio — sigue mostrandolo con las mismas tres
+condiciones (lo soporta + esta On + no hay Original capturado). La tupla `_tweakCardRefs` paso de
+`StackPanel?` a `FrameworkElement?` para admitir las dos formas.
+
+### Endurecimiento posterior a la revision del propio corte
+
+Una revision adversarial sobre el diff levanto 8 hallazgos; contrastados contra `HEAD`, **5 son
+preexistentes** y quedan reportados sin tocar (ver abajo). Los **3 que introducia este corte** se
+corrigieron antes de cerrarlo:
+
+- **Una lectura fallida ya no deja un OFF accionable.** `MarkTweakCardUnreadable` ademas
+  **deshabilita el toggle**. Un `ToggleSwitch` recien construido arranca en `IsChecked=false`: si la
+  lectura fallaba sobre un tweak que en realidad estaba ON, la card mostraba un "No aplicado" falso
+  y clickeable. Y aplicar un tweak ya aplicado no es inocuo — los `Aplicar` capturan el original con
+  `if (!HasEntry(id))`, asi que habrian guardado el valor **ya tweakeado** como si fuera el original
+  del usuario, dejando el revert futuro sin destino.
+- **`_tweaksSweeping` pasa a `try/finally`.** `UpdateTweakCardUi` escribe `IsChecked`, lo que
+  dispara sincronicamente el handler `Checked`; una excepcion en esa cadena dejaba el flag en `true`
+  de por vida y congelaba los contadores de la cabecera en silencio hasta reiniciar la app.
+- **`_tweakSectionRefs` se limpia junto con `_tweakSections`.** Latente hoy (el barrido corre una
+  sola vez), pero la limpieza parcial es justo lo que rompe si se agrega un boton de refrescar.
+
+Reportados y **no tocados** por ser preexistentes y ajenos al alcance del corte: los handlers
+`async void` de los toggles con un `await` sin proteger dentro del `catch` de
+`ApplyTweakAsync`/`RevertTweakAsync`; el barrido de Home (`UpdateActiveTweaksCardAsync`), que sigue
+con el `Task.WhenAll` pelado sin `try/catch` por lectura; `LoadNetworkTabAsync`, que conserva su
+`foreach` con `await` sin proteger; y el cache `_activeTweaksCount` de Home, que el barrido del tab
+no reconcilia. La ventana en la que las cards se ven en OFF antes de sincronizarse **no** es nueva y
+ademas se **acorto 5x** con la paralelizacion (de ~592 a ~116 ms).
+
+`dotnet build`: 0 errores, 0 advertencias. Verificado en runtime: 3 secciones, 12+6+6 = **24 cards
+en Tweaks** y **3 toggles + DNS + DNSFlush en Network**. Sin publicar.
+
+---
+
 ## Home: unidad del porcentaje, jerarquia e indicador de estado en RED, y barra de uso en DISCO (100_home_correcciones_unidad_network_disco.txt)
 
 Tres correcciones detectadas al validar Home sobre la app corriendo. Ninguna toca la capa de datos:

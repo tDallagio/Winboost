@@ -24,7 +24,8 @@
 **28 tweaks** en la pestaña Optimizar, excluyendo Limpieza de Archivos (8 checkboxes: Temp usuario,
 Temp sistema, Prefetch, Cache Win Update, Cache navegadores, Thumbnails, Papelera, Logs de eventos).
 El usuario estimaba ~25; la cifra real confirmada contra el XAML y `OptimizationService.BuildActionPlan`
-es **28**, agrupados así en la UI actual:
+es **28**, agrupados así en la UI de la pestaña Optimizar de ese momento (pestaña retirada en el
+corte 66; estos cuatro grupos **ya no existen** — las categorías vigentes están en 7.1):
 
 - Sistema y Rendimiento: 10
 - Privacidad y Telemetría: 6
@@ -240,9 +241,18 @@ destino ahí, para cuando llegue su turno.
 ### 7.1 Arquitectura implementada
 
 - **Modelo de datos**: `TweakDefinition` (Id, Nombre, Descripcion, Categoria, RequiereReinicio,
-  AplicarAsync, RevertirAsync, LeerEstadoAsync) + enum `TweakState` (On/Off/NoAplicable) +
-  `TweakStatus` (estado + motivo, para que NoAplicable viaje con explicación hasta la UI). Vive en
-  `TweakRegistry.cs`.
+  AplicarAsync, RevertirAsync, LeerEstadoAsync, `RestablecerDefaultAsync?` — este último agregado en
+  el corte 71, no nulo sólo para los 20 tweaks "Seguro", ver 7.11) + enum `TweakState`
+  (On/Off/NoAplicable) + `TweakStatus` (estado + motivo, para que NoAplicable viaje con explicación
+  hasta la UI). Vive en `TweakRegistry.cs`.
+- **Categorías vigentes (corte 102)** — el reparto real de los 27 `TweakDefinition`, contado sobre
+  el código: **Rendimiento 12**, **Privacidad 6**, **Segundo plano 6** (las tres del tab Tweaks, 24)
+  y **Red 3** (tab Network). El **criterio es la INTENCIÓN**: para qué le sirve al usuario, no qué
+  toca por dentro. Por eso desapareció "Servicios" como categoría —era un mecanismo, no un
+  objetivo, y partía un mismo propósito del usuario en dos grupos según cómo estuviera
+  implementado—; el mecanismo se documenta por tweak, nunca como categoría. Los nombres dejaron de
+  ser literales sueltos: viven en la clase de constantes `TweakCategoria` (`TweakRegistry.cs`),
+  que es también contra lo que comparan los dos filtros que separan el tab Tweaks del tab Network.
 - **Persistencia por-tweak**: `TweakStateStore.cs` (`tweak_state.json` en `%USERPROFILE%\.OptimizarPC\`),
   separado a propósito de `BackupService`/`BackupModels` (sesión completa). Protegido con `lock` tras
   un bug real de concurrencia encontrado durante la Tanda 1 (ver 7.4).
@@ -264,6 +274,10 @@ destino ahí, para cuando llegue su turno.
   vez migrado el universo completo de tweaks individuales.
 
 ### 7.2 Destino final por tweak (26 de 26 migrados — universo completo)
+
+> La columna "Categoría original" es el grupo que el tweak tenía en la **pestaña Optimizar** antes de
+> migrar, y se conserva tal cual porque es lo que da sentido a la columna de destino. **No es la
+> categoría actual**: las vigentes desde el corte 102 están en 7.1.
 
 | Categoría original | Tweaks | Destino final |
 |---|---|---|

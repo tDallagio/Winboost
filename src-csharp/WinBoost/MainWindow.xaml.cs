@@ -123,7 +123,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     // ResetPanel (prompt 71): panel "Restablecer a default de Windows", != null solo para los 20
     // tweaks "Seguro" (def.RestablecerDefaultAsync != null). UpdateTweakCardUi decide su
     // visibilidad (On + sin Original capturado). null para el resto.
-    private readonly Dictionary<string, (Wpf.Ui.Controls.ToggleSwitch Switch, TextBlock Status, StackPanel? ResetPanel)> _tweakCardRefs = [];
+    // Prompt 102: ResetPanel pasa de StackPanel? a FrameworkElement?. La card COMPACTA del tab
+    // Tweaks no tiene lugar para el StackPanel de aviso + boton (90 px dentro de una card de
+    // 76): usa un boton chico con el aviso en el ToolTip. La card ancha del tab Network sigue
+    // usando el StackPanel de siempre. La logica de visibilidad de UpdateTweakCardUi no cambia.
+    private readonly Dictionary<string, (Wpf.Ui.Controls.ToggleSwitch Switch, TextBlock Status, FrameworkElement? ResetPanel)> _tweakCardRefs = [];
+
+    // Secciones del tab Tweaks, por categoria: las necesita el chip de la cabecera para
+    // llevar el scroll hasta su seccion (BringIntoView).
+    private readonly Dictionary<string, FrameworkElement> _tweakSections = [];
+
+    // Contador y barra del encabezado de cada seccion, para refrescarlos sin re-armar la seccion.
+    private readonly Dictionary<string, (TextBlock Contador, Grid Barra, Brush Color)> _tweakSectionRefs = [];
+
+    // true mientras corre el barrido inicial del tab, para no recalcular contadores 24 veces.
+    private bool _tweaksSweeping;
 
     // Card "Tweaks activos" del Home (prompt 62, reemplaza a la vieja "Ultima optimizacion" atada a
     // BackupSessionInfo). Cache en memoria SOLO -- no tiene sentido persistirla entre sesiones, es
@@ -367,6 +381,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         cardHomeTweaks.MouseLeftButtonUp += (_, _) => SetActiveNav(7); // Tweaks
         cardHomeRed.MouseLeftButtonUp    += (_, _) => SetActiveNav(8); // Network
         cardHomeDisco.MouseLeftButtonUp  += (_, _) => SetActiveNav(9); // Limpieza
+
+        // Prompt 102: los chips de la cabecera del tab Tweaks NAVEGAN a su seccion (no filtran).
+        // La cabecera esta fuera del ScrollViewer, asi que despues de saltar los tres chips siguen
+        // visibles. BringIntoView sobre el Border de la seccion es lo que mueve el scroll.
+        chipTwkRend.MouseLeftButtonUp     += (_, _) => ScrollToTweakSection(TweakCategoria.Rendimiento);
+        chipTwkPriv.MouseLeftButtonUp     += (_, _) => ScrollToTweakSection(TweakCategoria.Privacidad);
+        chipTwkSegPlano.MouseLeftButtonUp += (_, _) => ScrollToTweakSection(TweakCategoria.SegundoPlano);
+
+        // Prompt 106: acciones en masa. Las tres pasan SIEMPRE por su dialogo de confirmacion
+        // (RunTweaksBulk*Async no ejecuta nada antes de que ShowDialog devuelva true).
+        btnTwkApplyRecom.Click += async (_, _) => await RunTweaksBulkApplyAsync(soloRecomendados: true);
+        btnTwkApplyAll.Click   += async (_, _) => await RunTweaksBulkApplyAsync(soloRecomendados: false);
+        btnTwkResetAll.Click   += async (_, _) => await RunTweaksBulkResetAsync();
         // Fase C, Paso 5: QuickActionDefinition "RestorePoint" -- resultado via ShowToast, mismo
         // mecanismo que ya usa Home para el resumen post-optimizacion (no una card dedicada).
         btnHomeRestorePoint.Click += async (_, _) =>
@@ -380,6 +407,22 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             catch (Exception ex) { ShowToast($"Error: {ex.Message}"); }
             finally { btnHomeRestorePoint.IsEnabled = true; }
         };
+        // Ficha de detalle del tab Tweaks (prompt 104): cerrable con el boton o clickeando el
+        // scrim. Mismo mecanismo que el overlay de System Info; el scrim solo cubre el tab, asi
+        // que el sidebar sigue navegable con la ficha abierta.
+        btnTwkDetClose.Click += (_, _) => CloseTweakDetail();
+        tweakDetailOverlay.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource == tweakDetailOverlay) CloseTweakDetail();
+        };
+        // El toggle de la ficha llama a los MISMOS ApplyTweakAsync/RevertTweakAsync que el de la
+        // card -- no hay un segundo camino de aplicacion. La card de atras se sincroniza sola
+        // porque los dos pasan por UpdateTweakCardUi, y la ficha tambien (ver el enganche al final
+        // de ese metodo). El guard _tweaksSyncing es el mismo que ya protege al de la card.
+        tglTwkDet.Checked   += async (_, _) => { if (!_tweaksSyncing && _tweakDetailDef is { } d) await ApplyTweakAsync(d); };
+        tglTwkDet.Unchecked += async (_, _) => { if (!_tweaksSyncing && _tweakDetailDef is { } d) await RevertTweakAsync(d); };
+        btnTwkDetReset.Click += async (_, _) => { if (_tweakDetailDef is { } d) await ResetTweakToDefaultAsync(d); };
+
         // System Info overlay: siempre cerrable (no hay operacion que proteger).
         btnSysInfoClose.Click += (_, _) => CloseSystemInfoOverlay();
         systemInfoOverlay.MouseLeftButtonDown += (_, e) =>
@@ -1670,6 +1713,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     {
         if (e.Source != mainTabs) return;
 
+        // Prompt 104: la ficha de detalle vive dentro del tab Tweaks, asi que al cambiar de tab
+        // deja de verse sola -- pero _tweakDetailDef seguiria apuntando al tweak y RenderTweakDetail
+        // Estado seguiria escribiendo en controles ocultos en cada Aplicar/Revertir hecho desde
+        // Network. Se cierra de verdad, sin estado colgado.
+        if (mainTabs.SelectedIndex != 7 && _tweakDetailDef is not null) CloseTweakDetail();
+
         // Tab Herramientas (0, era 1 -- prompt 66 retiro el tab Optimizar clasico, indice 0
         // original): carga lazy de procesos pesados la primera vez + arranca el auto-refresh (ON
         // por defecto). El scan corre async, no traba la UI.
@@ -2936,15 +2985,1038 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     // Network ya construidas, dejando sus toggles sin efecto (UpdateTweakCardUi no encontraria su
     // entrada). No hace falta: cada Id es unico en todo el registro, y _xLoaded ya evita que este
     // metodo corra mas de una vez, asi que nunca hay nada viejo que limpiar.
+    // Prompt 102: el tab pasa de una lista plana de cards anchas a SECCIONES por categoria, cada
+    // una con encabezado (icono, nombre, contador y barra segmentada) y una grilla de 4 columnas
+    // de cards compactas. El orden de secciones es fijo: Rendimiento, Privacidad, Segundo plano.
+    private static readonly (string Cat, string Glifo, string Fuente, string Hex)[] TweakCatVisual =
+    [
+        // Los tres colores y dos de los tres glifos son EXACTAMENTE los que ya usan las cards de
+        // Salud del Home (MainWindow.xaml): verde de Rendimiento, ambar de Privacidad y el violeta
+        // de Servicios, que es la card de Home mas cercana en contenido a "Segundo plano" (y de
+        // hecho la mayoria de sus tweaks son servicios). No se invento ningun color nuevo.
+        (TweakCategoria.Rendimiento,  "⚡", "Segoe UI Symbol",   "#22C55E"),
+        (TweakCategoria.Privacidad,   "", "Segoe MDL2 Assets", "#F59E0B"),
+        (TweakCategoria.SegundoPlano, "⚙", "Segoe UI Symbol",   "#A855F7"),
+    ];
+
+    private void ScrollToTweakSection(string categoria)
+    {
+        if (_tweakSections.TryGetValue(categoria, out var seccion)) seccion.BringIntoView();
+    }
+
     private async Task LoadTweaksTabAsync()
     {
-        pnlTweaks.Children.Clear();
-        var tweaks = App.Tweaks.All.Where(t => t.Categoria != "Red").ToList();
-        foreach (var def in tweaks)
-            pnlTweaks.Children.Add(BuildTweakCard(def));
+        // Prompt 106: los tres botones de accion en masa arrancan apagados y los enciende el
+        // UpdateTweaksHeaderCounters del final. Deciden que hacer mirando _lastKnownTweakState, que
+        // hasta que termine el barrido esta vacio: con los botones vivos, un click en esa ventana
+        // de ~100 ms armaria el lote sobre estados que todavia no se leyeron.
+        btnTwkApplyRecom.IsEnabled = false;
+        btnTwkApplyAll.IsEnabled   = false;
+        btnTwkResetAll.IsEnabled   = false;
 
-        foreach (var def in tweaks)
-            UpdateTweakCardUi(def.Id, await def.LeerEstadoAsync());
+        pnlTweaks.Children.Clear();
+        _tweakSections.Clear();
+        // Simetrico con _tweakSections: si algun dia se agrega un boton de refrescar el tab o un
+        // reintento del barrido, dejar estos refs vivos apuntaria a controles ya sacados del arbol.
+        _tweakSectionRefs.Clear();
+
+        var tweaks = App.Tweaks.All.Where(t => t.Categoria != TweakCategoria.Red).ToList();
+
+        foreach (var (cat, glifo, fuente, hex) in TweakCatVisual)
+        {
+            var deCat = tweaks.Where(t => t.Categoria == cat).ToList();
+            if (deCat.Count == 0) continue;
+
+            var seccion = BuildTweakSection(cat, glifo, fuente, hex, deCat);
+            _tweakSections[cat] = seccion;
+            pnlTweaks.Children.Add(seccion);
+        }
+
+        // Prompt 102: barrido en PARALELO, reusando el patron de UpdateActiveTweaksCardAsync (Home)
+        // en vez del foreach con await de antes. Medido sobre esta maquina (12 nucleos), los 24
+        // tweaks del tab: 592 ms secuencial contra 116 ms en paralelo en frio (x5,1), y 208 contra
+        // 108 ms en caliente. Los que dominan son los que lanzan un proceso externo (Power ~103 ms
+        // via powercfg, HPET ~51 ms via bcdedit): secuencialmente se suman, en paralelo se solapan.
+        //
+        // Cada lectura va envuelta en su PROPIO try/catch, no una sola envoltura alrededor del
+        // WhenAll: con Task.WhenAll una unica excepcion aborta el conjunto y dejaria las 24 cards
+        // sin sincronizar (peor que el foreach de antes, que al menos dejaba sincronizadas las
+        // anteriores). null = esa lectura fallo.
+        //
+        // Task.WhenAll PRESERVA EL ORDEN de entrada en el array de resultados, independientemente
+        // del orden en que terminen las tareas, asi que el pareo indice->card es exacto. Igual se
+        // usa el Id del propio def para indexar la card, que no depende del orden en absoluto.
+        // Durante el barrido inicial se saltea el recalculo por card (UpdateTweakCardUi lo hace en
+        // cada llamada): serian 24 recalculos redundantes rearmando las 3 barras cada vez. Se hace
+        // uno solo al final.
+        // try/finally y no dos asignaciones en linea recta: UpdateTweakCardUi escribe IsChecked, y
+        // eso dispara sincronicamente el handler Checked del toggle. Si algo de esa cadena tirara,
+        // el flag quedaria en true de por vida y la guarda de UpdateTweakCardUi ("_tweaksLoaded &&
+        // !_tweaksSweeping") seria falsa para siempre: los contadores de la cabecera se congelarian
+        // en silencio hasta reiniciar la app.
+        _tweaksSweeping = true;
+        try
+        {
+            var estados = await Task.WhenAll(tweaks.Select(async t =>
+            {
+                try { return await t.LeerEstadoAsync(); }
+                catch { return (TweakStatus?)null; }
+            }));
+
+            for (int i = 0; i < tweaks.Count; i++)
+            {
+                if (estados[i] is { } st) UpdateTweakCardUi(tweaks[i].Id, st);
+                else                      MarkTweakCardUnreadable(tweaks[i].Id);
+            }
+        }
+        finally { _tweaksSweeping = false; }
+
+        UpdateTweaksHeaderCounters();
+    }
+
+    // Una lectura fallida NO puede reportarse como NoAplicable: UpdateTweakCardUi deshabilita el
+    // toggle en ese estado, y dejaria al usuario sin poder tocar un tweak que si soporta solo
+    // porque un powercfg tardo de mas. Se deja el toggle habilitado y se dice la verdad en el
+    // estado. Tampoco se escribe _lastKnownTweakState: un estado que no se pudo leer no debe
+    // ensuciar el contador de tweaks activos del Home.
+    private void MarkTweakCardUnreadable(string id)
+    {
+        if (!_tweakCardRefs.TryGetValue(id, out var refs)) return;
+        refs.Status.Text       = "No se pudo leer el estado. Reabri la app para reintentar.";
+        refs.Status.Foreground = BrushYellow;
+
+        // Ademas se DESHABILITA el toggle. Un ToggleSwitch recien construido arranca en
+        // IsChecked=false: si la lectura fallo sobre un tweak que en realidad estaba ON, dejarlo
+        // habilitado le muestra al usuario un "No aplicado" falso y accionable. Y aplicar un tweak
+        // que ya estaba aplicado no es inocuo: los Aplicar capturan el original con
+        // "if (!HasEntry(id))", asi que guardarian el valor YA tweakeado como si fuera el original
+        // del usuario, y el revert futuro no volveria a ningun lado. Mejor un control inerte con el
+        // motivo a la vista que uno que invita a corromper el respaldo.
+        refs.Switch.IsEnabled = false;
+    }
+
+    // Encabezado de seccion + grilla de 4 columnas. La grilla es un UniformGrid: reparte el ancho
+    // en 4 columnas iguales y, como las cards tienen alto fijo, todas las filas quedan parejas sin
+    // tener que declarar RowDefinitions.
+    private Border BuildTweakSection(string cat, string glifo, string fuente, string hex,
+                                     List<TweakDefinition> defs)
+    {
+        var color = BrushFromHex(hex);
+
+        var titulo = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titulo.Children.Add(new TextBlock
+        {
+            Text = glifo, FontFamily = new System.Windows.Media.FontFamily(fuente), FontSize = 14,
+            Foreground = color, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0),
+        });
+        titulo.Children.Add(new TextBlock
+        {
+            Text = cat.ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold,
+            Foreground = (Brush)FindResource("BrushFg1"), VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var contador = new TextBlock
+        {
+            FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            Foreground = (Brush)FindResource("BrushFgMuted"), Margin = new Thickness(10, 0, 0, 0),
+        };
+        var barra = new Grid { Width = 120, Height = 5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+        _tweakSectionRefs[cat] = (contador, barra, color);
+
+        var cabecera = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+        cabecera.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        cabecera.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        cabecera.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(titulo, 0);
+        Grid.SetColumn(contador, 1);
+        Grid.SetColumn(barra, 2);
+        barra.HorizontalAlignment = System.Windows.HorizontalAlignment.Left;
+        cabecera.Children.Add(titulo);
+        cabecera.Children.Add(contador);
+        cabecera.Children.Add(barra);
+
+        var grilla = new System.Windows.Controls.Primitives.UniformGrid { Columns = 4 };
+        foreach (var def in defs) grilla.Children.Add(BuildCompactTweakCard(def, glifo, fuente, hex));
+
+        var cuerpo = new StackPanel { Margin = new Thickness(0, 0, 0, 18) };
+        cuerpo.Children.Add(cabecera);
+        cuerpo.Children.Add(grilla);
+
+        return new Border { Child = cuerpo };
+    }
+
+    // Card COMPACTA del tab Tweaks: 76 px de alto fijo. Convive con BuildTweakCard, que sigue
+    // siendo la card ancha del tab Network -- se separan a proposito en vez de parametrizar una
+    // sola: Network es una lista vertical con descripcion, Tweaks es una grilla sin ella.
+    // Las dos comparten _tweakCardRefs y UpdateTweakCardUi, que es lo que importa.
+    //
+    // Alto: padding 8+8 = 16, contenido 60. Nombre de hasta 2 lineas a 11,5 px = ~31, separacion 6,
+    // fila de estado/toggle = 20 (el ToggleSwitch de WPF-UI 4.3.0 mide 20 px de alto, medido en
+    // runtime). 31 + 6 + 20 = 57 <= 60. Entra.
+    // Ancho: la columna mide ~236 px; sin OnContent/OffContent el toggle baja de 96 a 40 px de
+    // ancho (tambien medido), y ademas esas etiquetas duplicaban el texto de estado que ya esta a
+    // la izquierda.
+    private Border BuildCompactTweakCard(TweakDefinition def, string glifo, string fuente, string hex)
+    {
+        var toggle = new Wpf.Ui.Controls.ToggleSwitch { VerticalAlignment = VerticalAlignment.Center };
+
+        // TextTrimming + ToolTip auto-vinculado al propio Text: los cuatro escritores del estado
+        // (UpdateTweakCardUi, ApplyTweakAsync, RevertTweakAsync, ResetTweakToDefaultAsync) producen
+        // frases de hasta ~133 caracteres, y ApplyTweak/ResetTweak ademas concatenan el aviso de
+        // reinicio. En una card de alto fijo eso se clipearia en silencio; asi se recorta a una
+        // linea y el texto completo queda a un hover, sin tocar ninguno de los cuatro escritores.
+        var status = new TextBlock
+        {
+            FontSize          = 10.5,
+            TextTrimming      = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        status.SetBinding(ToolTipProperty, new System.Windows.Data.Binding("Text") { Source = status });
+
+        // Prompt 104: "Restablecer a default de Windows" se MUDO a la ficha de detalle. En el 102
+        // habia quedado aca como un boton de 10 px con un glifo y el aviso de ~200 caracteres
+        // escondido en un ToolTip -- la unica forma de meterlo en una card de 76 px. En la ficha
+        // hay lugar para el aviso completo a la vista, que es lo que esa accion necesita: no
+        // restaura lo que el usuario tenia, escribe el valor de fabrica de Windows. La card queda
+        // mas limpia y el pie de la ficha se hace cargo. La card ANCHA del tab Network NO cambia:
+        // sigue con su panel de reset propio, porque Network no tiene ficha.
+        //
+        // Por eso ResetPanel va en null aca: UpdateTweakCardUi ya lo tenia contemplado (todas sus
+        // ramas lo consultan con "is not null"), y la visibilidad de la version de la ficha la
+        // decide RenderTweakDetailEstado con las MISMAS tres condiciones de siempre (lo soporta +
+        // esta On + no hay Original capturado).
+        _tweakCardRefs[def.Id] = (toggle, status, null);
+
+        toggle.Checked   += async (_, _) => { if (!_tweaksSyncing) await ApplyTweakAsync(def); };
+        toggle.Unchecked += async (_, _) => { if (!_tweaksSyncing) await RevertTweakAsync(def); };
+
+        // Nombre: hasta 2 lineas, recorte con puntos suspensivos y el nombre completo en tooltip.
+        var nombre = new TextBlock
+        {
+            Text         = def.Nombre,
+            FontSize     = 11.5,
+            FontWeight   = FontWeights.SemiBold,
+            Foreground   = (Brush)FindResource("BrushFg1"),
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            // WPF no tiene MaxLines (eso es de WinUI): las dos lineas se consiguen fijando el alto
+            // a 2 x LineHeight con LineStackingStrategy.BlockLineHeight. Con TextTrimming, la
+            // segunda linea se corta con puntos suspensivos y el nombre completo queda en el
+            // ToolTip. El alto es fijo y no solo tope: asi todas las cards miden igual, entre el
+            // nombre en una linea o en dos.
+            LineHeight   = 15,
+            LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+            Height       = 30,
+            ToolTip      = def.Nombre,
+        };
+
+        // Marca de reinicio corta y discreta, en vez del bloque de texto fijo de la card ancha.
+        var filaNombre = new Grid();
+        filaNombre.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        filaNombre.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        filaNombre.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(nombre, 1);
+        filaNombre.Children.Add(nombre);
+
+        // Prompt 106: marca de recomendado. Un punto del color de acento, no otra etiqueta de
+        // texto: en una card de 76 px el renglon del nombre ya comparte lugar con el badge de
+        // REINICIO, y dos etiquetas dejarian el nombre en un hilo. El significado va en el ToolTip
+        // y, completo, en la ficha.
+        if (def.Recomendado)
+        {
+            var punto = new System.Windows.Shapes.Ellipse
+            {
+                Width = 6, Height = 6, Fill = BrushBlue,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin  = new Thickness(0, 5, 6, 0),
+                ToolTip = "Recomendado: efecto real y documentado, riesgo bajo, reversible, y no te "
+                        + "saca una funcion que probablemente quieras.",
+            };
+            Grid.SetColumn(punto, 0);
+            filaNombre.Children.Add(punto);
+        }
+        if (def.RequiereReinicio)
+        {
+            var badge = new Border
+            {
+                Background          = (Brush)FindResource("BrushCtrl"),
+                CornerRadius        = new CornerRadius(4),
+                Padding             = new Thickness(5, 1, 5, 1),
+                Margin              = new Thickness(6, 0, 0, 0),
+                VerticalAlignment   = VerticalAlignment.Top,
+                ToolTip             = "Requiere reiniciar el equipo para tener efecto completo.",
+                Child = new TextBlock
+                {
+                    Text = "REINICIO", FontSize = 8, FontWeight = FontWeights.SemiBold, Foreground = BrushYellow,
+                },
+            };
+            Grid.SetColumn(badge, 2);
+            filaNombre.Children.Add(badge);
+        }
+
+        var filaEstado = new Grid { VerticalAlignment = VerticalAlignment.Bottom };
+        filaEstado.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        filaEstado.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(status, 0);
+        filaEstado.Children.Add(status);
+        Grid.SetColumn(toggle, 1);
+        filaEstado.Children.Add(toggle);
+
+        var contenido = new Grid { Margin = new Thickness(10, 8, 10, 8) };
+        contenido.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        contenido.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(filaNombre, 0);
+        Grid.SetRow(filaEstado, 1);
+        contenido.Children.Add(filaNombre);
+        contenido.Children.Add(filaEstado);
+
+        // Marca de agua del glifo de la categoria, mismo tratamiento que las cards de Salud del
+        // Home: dentro de un Canvas, que reporta tamaño deseado (0,0) -- el TextBlock grande NO
+        // participa de la medicion y el alto de 76 px no se mueve.
+        var marca = new Canvas { ClipToBounds = true, IsHitTestVisible = false };
+        var glifoBg = new TextBlock
+        {
+            Text       = glifo,
+            FontFamily = new System.Windows.Media.FontFamily(fuente),
+            FontSize   = 64,
+            Foreground = BrushFromHex(hex),
+            Opacity    = 0.07,
+        };
+        Canvas.SetRight(glifoBg, -6);
+        Canvas.SetBottom(glifoBg, -20);
+        marca.Children.Add(glifoBg);
+
+        var raiz = new Grid();
+        raiz.Children.Add(marca);
+        raiz.Children.Add(contenido);
+
+        var card = new Border
+        {
+            Height          = 76,
+            Background      = (Brush)FindResource("BrushCard"),
+            BorderBrush     = BrushFromHex("#40" + hex.TrimStart('#')),
+            BorderThickness = new Thickness(1),
+            CornerRadius    = new CornerRadius(8),
+            Margin          = new Thickness(0, 0, 12, 12),
+            Cursor          = System.Windows.Input.Cursors.Hand,
+            Child           = raiz,
+        };
+
+        // Prompt 104: la card entera abre la ficha de detalle. No hace falta excluir el toggle a
+        // mano: ButtonBase (de la que deriva ToggleSwitch) marca MouseLeftButtonDown/Up como
+        // Handled, asi que un click sobre el switch no burbujea hasta aca -- sigue aplicando o
+        // revirtiendo al momento, sin abrir nada.
+        card.MouseLeftButtonUp += (_, _) => OpenTweakDetail(def);
+        return card;
+    }
+
+    // Contadores y barras: los de la cabecera (global + 3 chips) y los de los encabezados de
+    // seccion. Se recalcula desde _lastKnownTweakState, que UpdateTweakCardUi ya mantiene al dia
+    // en cada render de card (carga inicial y cada Aplicar/Revertir): son 24 lecturas de
+    // diccionario, sin ningun barrido extra.
+    private void UpdateTweaksHeaderCounters()
+    {
+        var tweaks = App.Tweaks.All.Where(t => t.Categoria != TweakCategoria.Red).ToList();
+        int onTotal = tweaks.Count(t => _lastKnownTweakState.TryGetValue(t.Id, out var st) && st == TweakState.On);
+
+        lblTweaksHeaderOn.Text    = $"{onTotal}";
+        lblTweaksHeaderTotal.Text = $" / {tweaks.Count}";
+
+        foreach (var (cat, _, _, hex) in TweakCatVisual)
+        {
+            var deCat = tweaks.Where(t => t.Categoria == cat).ToList();
+            int on    = deCat.Count(t => _lastKnownTweakState.TryGetValue(t.Id, out var st) && st == TweakState.On);
+            var color = BrushFromHex(hex);
+
+            var (chipLbl, chipSeg) = cat switch
+            {
+                TweakCategoria.Rendimiento  => (lblTwkChipRend,     segTwkChipRend),
+                TweakCategoria.Privacidad   => (lblTwkChipPriv,     segTwkChipPriv),
+                _                           => (lblTwkChipSegPlano, segTwkChipSegPlano),
+            };
+            chipLbl.Text = $"{on}/{deCat.Count}";
+            RenderSegmentBar(chipSeg, on, deCat.Count, color);
+
+            if (_tweakSectionRefs.TryGetValue(cat, out var refs))
+            {
+                refs.Contador.Text = $"{on}/{deCat.Count}";
+                RenderSegmentBar(refs.Barra, on, deCat.Count, refs.Color);
+            }
+        }
+
+        // Prompt 106: los tres botones de accion en masa se recalculan por el mismo embudo. No
+        // necesitan disparador propio: este metodo ya corre despues del barrido inicial y despues
+        // de cada Aplicar/Revertir, que es exactamente cuando puede cambiar si tienen algo que
+        // hacer.
+        UpdateTweaksBulkButtons();
+    }
+
+    // ══ Ficha de detalle del tab Tweaks (prompt 104) ═══════════════════════════════════════
+    // Se abre al hacer clic en una card COMPACTA (solo el tab Tweaks: Network sigue con su card
+    // ancha, que ya muestra la descripcion completa y no tiene ficha).
+    //
+    // Ninguna de las secciones de la ficha depende de un campo que este corte deja vacio:
+    // "Que hace" cae en la Descripcion corta de siempre, "Que cambia" sale de la derivacion por
+    // codigo (TweakRegistry.DerivarObjetivo) para 18 de los 24 tweaks del tab, y la advertencia
+    // simplemente no se dibuja. Con todo vacio la ficha se ve completa, no a medio llenar.
+    private TweakDefinition? _tweakDetailDef;
+
+    // ══ Prompt 105: textos de la vuelta atras ══════════════════════════════════════════════
+    // Un solo lugar para los dos textos, porque los usan DOS consumidores que tienen que decir
+    // exactamente lo mismo: el aviso permanente del pie de la ficha y el dialogo que corta el
+    // no-op al intentar revertir. Si divergieran, la app se contradiria a si misma.
+    //
+    // Redaccion: en español llano, sin culpar al usuario ("ya estaba activado", no "vos lo
+    // activaste") y sin minimizar. En el estado 3 la limitacion se dice como lo que es -- de la
+    // herramienta, no del equipo.
+    private const string TextoVueltaConDefault =
+        "Este ajuste ya estaba activado antes de que WinBoost lo tocara, asi que no hay un valor "
+      + "anterior guardado al que volver. La unica opcion disponible es escribir el valor de "
+      + "fabrica de Windows, que puede no ser el que tenias en este equipo.";
+
+    private const string TextoVueltaSinNada =
+        "Este ajuste ya estaba activado antes de que WinBoost lo tocara, asi que no hay un valor "
+      + "anterior guardado al que volver. Para este tweak WinBoost tampoco tiene un valor de "
+      + "fabrica de Windows confiable: el que se cita como predeterminado cambia entre versiones "
+      + "de Windows o depende del equipo, y escribir uno inventado seria peor que no hacer nada. "
+      + "No hay forma automatica de deshacerlo: si queres revertirlo, tenes que hacerlo a mano.";
+
+    // Se le suma al texto del estado 3 solo cuando la ficha SI tiene algo que mostrar en "Que
+    // cambia" -- si esa seccion esta colapsada, mandarlo a mirarla seria mandarlo a la nada.
+    private const string TextoVueltaVerObjetivo =
+        " Arriba, en \"Que cambia\", esta el detalle de lo que este tweak toca.";
+
+    // Tiempo relativo en español (prompt 105). Recien es honesto mostrarlo desde este corte: la
+    // fecha ya representa la ULTIMA aplicacion vigente y se limpia al revertir, asi que un
+    // "hace 3 dias" ya no puede estar contando desde una aplicacion anterior ya deshecha.
+    //
+    // Sin abreviaturas y sin "hace 0 minutos": por debajo del minuto se dice "recien". El caso de
+    // fecha futura (reloj del equipo corrido hacia atras, o zona horaria cambiada) tambien cae en
+    // "recien" en vez de imprimir un negativo.
+    private static string TiempoRelativo(DateTime cuando)
+    {
+        var t = DateTime.Now - cuando;
+        if (t.TotalMinutes < 1) return "recien";
+
+        if (t.TotalHours < 1)
+        {
+            int m = (int)t.TotalMinutes;
+            return m == 1 ? "hace 1 minuto" : $"hace {m} minutos";
+        }
+        if (t.TotalDays < 1)
+        {
+            int h = (int)t.TotalHours;
+            return h == 1 ? "hace 1 hora" : $"hace {h} horas";
+        }
+        if (t.TotalDays < 30)
+        {
+            int d = (int)t.TotalDays;
+            return d == 1 ? "hace 1 dia" : $"hace {d} dias";
+        }
+        if (t.TotalDays < 365)
+        {
+            // Meses de 30 dias: es una aproximacion a proposito. La alternativa (contar meses de
+            // calendario) daria una precision que el dato no tiene y que a esta escala no aporta.
+            int me = (int)(t.TotalDays / 30);
+            return me == 1 ? "hace 1 mes" : $"hace {me} meses";
+        }
+        int a = (int)(t.TotalDays / 365);
+        return a == 1 ? "hace 1 año" : $"hace {a} años";
+    }
+
+    private void OpenTweakDetail(TweakDefinition def)
+    {
+        _tweakDetailDef = def;
+
+        // Identidad visual de la categoria: el MISMO glifo, fuente y color que usa la seccion y la
+        // marca de agua de la card, para que la ficha se lea como una ampliacion de esa card y no
+        // como otra pantalla. Los ?? son defensa: la ficha solo se abre desde el tab Tweaks, cuyas
+        // tres categorias estan todas en TweakCatVisual.
+        var vis       = TweakCatVisual.FirstOrDefault(v => v.Cat == def.Categoria);
+        string glifo  = vis.Glifo  ?? "";
+        string fuente = vis.Fuente ?? "Segoe UI Symbol";
+        string hex    = vis.Hex    ?? "#00C8FF";
+        string rgb    = hex.TrimStart('#');
+
+        // ── 1. Encabezado ──
+        lblTwkDetGlifo.Text        = glifo;
+        lblTwkDetGlifo.FontFamily  = new System.Windows.Media.FontFamily(fuente);
+        lblTwkDetGlifo.Foreground  = BrushFromHex(hex);
+        lblTwkDetNombre.Text       = def.Nombre;
+        lblTwkDetCat.Text          = def.Categoria.ToUpperInvariant();
+        lblTwkDetCat.Foreground    = BrushFromHex(hex);
+        brdTwkDetCat.BorderBrush   = BrushFromHex("#40" + rgb);
+        brdTwkDetCat.Background    = BrushFromHex("#14" + rgb);
+        brdTwkDetReinicio.Visibility = def.RequiereReinicio ? Visibility.Visible : Visibility.Collapsed;
+        brdTwkDetRecom.Visibility    = def.Recomendado      ? Visibility.Visible : Visibility.Collapsed;
+
+        // ── 3. Que hace ──
+        // Degradado principal del corte: DescripcionLarga esta vacia en los 27, asi que hoy esto
+        // muestra siempre la Descripcion corta, que es una frase completa y bien formada. Cuando
+        // las tandas de contenido la llenen, la larga la reemplaza sin tocar nada mas.
+        lblTwkDetQueHace.Text = string.IsNullOrWhiteSpace(def.DescripcionLarga)
+            ? def.Descripcion
+            : def.DescripcionLarga!;
+
+        // ── 4. Que cambia ──
+        var    objetivo = TweakRegistry.DerivarObjetivo(def);
+        string? manual  = string.IsNullOrWhiteSpace(def.ObjetivoTecnicoManual) ? null : def.ObjetivoTecnicoManual;
+
+        pnlTwkDetObjetivo.Children.Clear();
+        if (objetivo is not null)
+        {
+            bool esReg = objetivo.Tipo == TweakRegistry.ObjetivoTipo.Registro;
+            lblTwkDetObjetivoTipo.Text       = esReg
+                ? "Valores del Registro de Windows que escribe:"
+                : "Servicios de Windows que deshabilita:";
+            lblTwkDetObjetivoTipo.FontSize   = 11;
+            lblTwkDetObjetivoTipo.Foreground = (Brush)FindResource("BrushFgMuted");
+            foreach (var it in objetivo.Items)
+                pnlTwkDetObjetivo.Children.Add(BuildTweakDetailObjetivoRow(it.Que, it.Valor, esReg));
+        }
+        else if (manual is not null)
+        {
+            // Familia imperativa: no hay nada declarativo que leer, el texto lo escribe una tanda
+            // posterior en ObjetivoTecnicoManual.
+            lblTwkDetObjetivoTipo.Text       = manual;
+            lblTwkDetObjetivoTipo.FontSize   = 12;
+            lblTwkDetObjetivoTipo.Foreground = (Brush)FindResource("BrushFg2");
+        }
+
+        // Sin objetivo tecnico de ninguna de las dos fuentes, la seccion ENTERA se colapsa: un
+        // encabezado "QUE CAMBIA" seguido de nada seria peor que no tenerlo.
+        pnlTwkDetQueCambia.Visibility = objetivo is not null || manual is not null
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        lblTwkDetReinicioNota.Visibility = def.RequiereReinicio ? Visibility.Visible : Visibility.Collapsed;
+
+        // Bloque Original / Resultante. null = WinBoost nunca capturo un original para este tweak
+        // (ver PREGUNTA 1 del prompt 104): por ahora el bloque simplemente no se muestra, sin texto
+        // explicativo.
+        // (el bloque Original / Resultante lo dibuja RenderTweakDetailEstado, unas lineas mas
+        // abajo: se recalcula en cada cambio de estado, no solo al abrir)
+
+        // ── 5. Advertencia ──
+        if (string.IsNullOrWhiteSpace(def.Advertencia))
+        {
+            brdTwkDetAdvertencia.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            lblTwkDetAdvertencia.Text       = def.Advertencia!;
+            brdTwkDetAdvertencia.Visibility = Visibility.Visible;
+        }
+
+        // ── 2. Barra de estado: se ENLAZA al texto de estado de la card ──
+        // Los cuatro escritores del estado (UpdateTweakCardUi, ApplyTweakAsync, RevertTweakAsync,
+        // ResetTweakToDefaultAsync) escriben todos en el TextBlock de la card, y con la ficha
+        // abierta la card queda tapada por el scrim. Sin esto, tocar el toggle de la ficha en un
+        // tweak sin Original capturado dejaria al usuario viendo como el switch vuelve solo a On
+        // sin ninguna explicacion (el "No se revirtio: WinBoost no tiene un valor original
+        // guardado..." de RevertTweakAsync quedaria escrito detras de la ficha). Un Binding en vez
+        // de copiar el texto: asi la ficha sigue TODOS los mensajes futuros de esos cuatro sin
+        // tocar ninguno de ellos, incluidos los de error.
+        if (_tweakCardRefs.TryGetValue(def.Id, out var cardRefs))
+        {
+            lblTwkDetEstado.SetBinding(TextBlock.TextProperty,
+                new System.Windows.Data.Binding("Text") { Source = cardRefs.Status });
+            lblTwkDetEstado.SetBinding(TextBlock.ForegroundProperty,
+                new System.Windows.Data.Binding("Foreground") { Source = cardRefs.Status });
+        }
+        else
+        {
+            // Defensa: en el tab Tweaks la card siempre existe antes que la ficha.
+            System.Windows.Data.BindingOperations.ClearBinding(lblTwkDetEstado, TextBlock.TextProperty);
+            System.Windows.Data.BindingOperations.ClearBinding(lblTwkDetEstado, TextBlock.ForegroundProperty);
+            lblTwkDetEstado.Text = "";
+        }
+
+        // ── 2 (color) y 6. Tinte de la barra y pie ──
+        RenderTweakDetailEstado();
+
+        tweakDetailOverlay.Visibility = Visibility.Visible;
+    }
+
+    // Bloque Original / Resultante. Se recalcula en cada render de estado y no solo al abrir la
+    // ficha: aplicar un tweak es justo el momento en que AplicarAsync captura el original por
+    // primera vez, asi que este bloque pasa de no existir a existir en ese mismo instante. Si solo
+    // se dibujara al abrir, el usuario que aplica desde la ficha no lo veria hasta cerrarla y
+    // volver a abrirla.
+    private void RenderTweakDetailComparacion(TweakDefinition def)
+    {
+        var comp = TweakRegistry.CompararOriginal(def);
+        pnlTwkDetComparacionFilas.Children.Clear();
+
+        // null = no hay Original capturado (WinBoost nunca aplico este tweak desde esta seccion).
+        // Ver PREGUNTA 1 del prompt 104: por ahora el bloque simplemente no se muestra, neutro y
+        // sin texto explicativo.
+        if (comp is null)
+        {
+            pnlTwkDetComparacion.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (comp.NoFormateable is string motivo)
+            pnlTwkDetComparacionFilas.Children.Add(new TextBlock
+            {
+                Text = motivo, FontSize = 11, Foreground = BrushYellow, TextWrapping = TextWrapping.Wrap,
+            });
+        else
+            foreach (var f in comp.Filas)
+                pnlTwkDetComparacionFilas.Children.Add(BuildTweakDetailComparacionRow(f));
+
+        pnlTwkDetComparacion.Visibility = Visibility.Visible;
+    }
+
+    // Prompt 105, Tarea A: el aviso del pie, decidido por el ESTADO DE REVERSION del tweak.
+    //
+    // Solo se muestra con el tweak APLICADO: si esta en Off no hay nada que deshacer, y el aviso
+    // seria ruido. En el estado 1 tampoco se muestra -- el bloque "Original / Resultante" del
+    // cuerpo ya dice a que se vuelve, y repetirlo aca solo restaria peso a los otros dos casos,
+    // que son los que el usuario necesita entender.
+    private void RenderTweakDetailVueltaAtras(TweakDefinition def, bool aplicado)
+    {
+        var estado = TweakRegistry.EstadoReversion(def);
+
+        if (!aplicado || estado == TweakRegistry.ReversionEstado.ConOriginal)
+        {
+            brdTwkDetVuelta.Visibility = Visibility.Collapsed;
+            btnTwkDetReset.Visibility  = Visibility.Collapsed;
+            return;
+        }
+
+        if (estado == TweakRegistry.ReversionEstado.SinOriginalConDefault)
+        {
+            lblTwkDetVuelta.Text      = TextoVueltaConDefault;
+            btnTwkDetReset.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            // Estado 3: texto y NADA de boton. El unico aporte posible es decirle que tocar a mano,
+            // y eso ya esta en "Que cambia" -- se lo señala solo si esa seccion existe de verdad.
+            lblTwkDetVuelta.Text = pnlTwkDetQueCambia.Visibility == Visibility.Visible
+                ? TextoVueltaSinNada + TextoVueltaVerObjetivo
+                : TextoVueltaSinNada;
+            btnTwkDetReset.Visibility = Visibility.Collapsed;
+        }
+
+        brdTwkDetVuelta.Visibility = Visibility.Visible;
+    }
+
+    private void CloseTweakDetail()
+    {
+        tweakDetailOverlay.Visibility = Visibility.Collapsed;
+        _tweakDetailDef = null;
+        // Soltar los enlaces a la card: dejarlos vivos mantendria la ficha reaccionando a cambios
+        // de un tweak que ya no se esta mirando.
+        System.Windows.Data.BindingOperations.ClearBinding(lblTwkDetEstado, TextBlock.TextProperty);
+        System.Windows.Data.BindingOperations.ClearBinding(lblTwkDetEstado, TextBlock.ForegroundProperty);
+        // Se vacian las dos listas generadas: si el usuario abre otra ficha, OpenTweakDetail las
+        // limpia igual, pero dejar los controles vivos mientras la ficha esta cerrada no aporta
+        // nada y mantiene referencias a brushes/paneles de un tweak que ya no se esta mirando.
+        pnlTwkDetObjetivo.Children.Clear();
+        pnlTwkDetComparacionFilas.Children.Clear();
+    }
+
+    // Barra de estado + pie. Se separa de OpenTweakDetail porque tambien corre cuando el estado
+    // cambia con la ficha ABIERTA (el usuario toca el toggle de la ficha o el de la card de
+    // atras): UpdateTweakCardUi la llama al final si la ficha esta mostrando ese mismo tweak.
+    private void RenderTweakDetailEstado()
+    {
+        if (_tweakDetailDef is not { } def) return;
+
+        var  estado = _lastKnownTweakState.TryGetValue(def.Id, out var st) ? st : TweakState.Off;
+        bool on     = estado == TweakState.On;
+        bool na     = estado == TweakState.NoAplicable;
+
+        // El TEXTO y su color los pone el Binding a la card (ver OpenTweakDetail). Aca solo el
+        // tratamiento visual del contenedor, que si depende del estado y no del mensaje: verde
+        // aplicado, gris neutro sin aplicar, azul (info) no disponible -- los mismos colores que ya
+        // usa el texto de estado de las cards.
+        string tinte = na ? "00C8FF" : on ? "22C55E" : "888888";
+        dotTwkDetEstado.Fill        = na ? BrushBlue : on ? BrushGreen : BrushLicFree;
+        brdTwkDetEstado.Background  = BrushFromHex("#14" + tinte);
+        brdTwkDetEstado.BorderBrush = BrushFromHex("#40" + tinte);
+
+        // Prompt 105: tiempo RELATIVO, con la fecha exacta a un hover. En el corte 104 esto tenia
+        // que ser absoluto porque la fecha era la de la primera aplicacion de la historia y
+        // sobrevivia a los reverts; ahora SetAppliedAt la refresca en cada aplicacion exitosa y la
+        // limpia al revertir, asi que "hace 3 dias" se refiere de verdad a la aplicacion vigente.
+        var fecha = App.TweakState.ReadAppliedAt(def.Id);
+        if (on && fecha is DateTime d)
+        {
+            lblTwkDetFecha.Text    = $"Aplicado {TiempoRelativo(d)}";
+            lblTwkDetFecha.ToolTip = $"Aplicado el {d:dd/MM/yyyy} a las {d:HH:mm:ss}";
+        }
+        else
+        {
+            lblTwkDetFecha.Text    = "";
+            lblTwkDetFecha.ToolTip = null;
+        }
+
+        // Mismo guard _tweaksSyncing que usa UpdateTweakCardUi con el toggle de la card: escribir
+        // IsChecked dispara Checked/Unchecked sincronicamente, y sin el guard sincronizar la ficha
+        // aplicaria o revertiria el tweak de verdad.
+        _tweaksSyncing = true;
+        try { tglTwkDet.IsChecked = on; }
+        finally { _tweaksSyncing = false; }
+
+        // El toggle de la ficha espeja la habilitacion del de la card: si el barrido no pudo leer
+        // el estado, MarkTweakCardUnreadable deshabilito ese toggle por un motivo que vale igual
+        // aca (aplicar un tweak que ya estaba On corrompe el respaldo del original).
+        bool cardHabilitada = _tweakCardRefs.TryGetValue(def.Id, out var refs) && refs.Switch.IsEnabled;
+        tglTwkDet.IsEnabled  = !na && cardHabilitada;
+        lblTwkDetToggle.Text = na ? "No disponible" : on ? "Aplicado" : "No aplicado";
+
+        RenderTweakDetailComparacion(def);
+        RenderTweakDetailVueltaAtras(def, on);
+    }
+
+    // Fila de "que toca": la ruta/nombre arriba y el valor objetivo abajo. Las rutas de registro
+    // van en Consolas porque son literales que el usuario puede querer pegar en regedit; los
+    // nombres de servicio no, son texto comun.
+    private Border BuildTweakDetailObjetivoRow(string que, string valor, bool mono)
+    {
+        var fuente = new System.Windows.Media.FontFamily(mono ? "Consolas" : "Segoe UI");
+        var sp = new StackPanel();
+        sp.Children.Add(new TextBlock
+        {
+            Text = que, FontSize = 10.5, FontFamily = fuente,
+            Foreground = (Brush)FindResource("BrushFg2"), TextWrapping = TextWrapping.Wrap,
+        });
+        sp.Children.Add(new TextBlock
+        {
+            Text = valor, FontSize = 10.5, FontFamily = fuente, Foreground = BrushBlue,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0),
+        });
+        return new Border
+        {
+            Background   = (Brush)FindResource("BrushCtrl"),
+            CornerRadius = new CornerRadius(4),
+            Padding      = new Thickness(9, 6, 9, 6),
+            Margin       = new Thickness(0, 0, 0, 5),
+            Child        = sp,
+        };
+    }
+
+    // Fila del bloque Original / Resultante: etiqueta arriba, y abajo los dos valores separados por
+    // una flecha. Las dos columnas son Star para que un valor largo de un lado no aplaste al otro.
+    private Border BuildTweakDetailComparacionRow(TweakRegistry.ComparacionFila f)
+    {
+        var valores = new Grid();
+        valores.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        valores.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        valores.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var original = new TextBlock
+        {
+            Text = f.Original, FontSize = 11, Foreground = (Brush)FindResource("BrushFgMuted"),
+            TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
+        };
+        var flecha = new TextBlock
+        {
+            Text = "→", FontSize = 11, Foreground = BrushGray,
+            Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center,
+        };
+        var resultante = new TextBlock
+        {
+            Text = f.Resultante, FontSize = 11, Foreground = BrushBlue,
+            TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
+        };
+        Grid.SetColumn(original, 0);
+        Grid.SetColumn(flecha, 1);
+        Grid.SetColumn(resultante, 2);
+        valores.Children.Add(original);
+        valores.Children.Add(flecha);
+        valores.Children.Add(resultante);
+
+        var sp = new StackPanel();
+        sp.Children.Add(new TextBlock
+        {
+            Text = f.Etiqueta, FontSize = 10, FontWeight = FontWeights.SemiBold,
+            Foreground = (Brush)FindResource("BrushFg2"), TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 4),
+        });
+        sp.Children.Add(valores);
+
+        return new Border
+        {
+            Background   = (Brush)FindResource("BrushCtrl"),
+            CornerRadius = new CornerRadius(4),
+            Padding      = new Thickness(9, 6, 9, 6),
+            Margin       = new Thickness(0, 0, 0, 5),
+            Child        = sp,
+        };
+    }
+
+    // ══ Prompt 106: acciones en masa del tab Tweaks ════════════════════════════════════════
+    // Tres acciones sobre los 24 tweaks del tab (los 3 de Red viven en Network y ninguna las
+    // toca). Las tres comparten el mismo esqueleto: armar la seleccion -> confirmar mostrando QUE
+    // va a pasar -> ejecutar en secuencia -> informar el resultado real.
+    //
+    // NINGUNA aplica nada por su cuenta: cada tweak individual pasa por ApplyTweakAsync /
+    // RevertTweakAsync / ResetTweakToDefaultAsync, exactamente los mismos metodos que usa el
+    // toggle de la card. No hay un camino de aplicacion paralelo. Eso importa por tres motivos que
+    // se perderian con un atajo: (1) el guard "if (!HasEntry(id))" que protege el valor original
+    // vive dentro de cada AplicarAsync y solo se respeta si se pasa por ahi; (2) el refresco de la
+    // fecha (prompt 105) esta en ApplyTweakAsync; y (3) el refresco de la UI -- card, contadores
+    // de cabecera, barras por categoria, ficha y contador del Home -- cuelga de UpdateTweakCardUi,
+    // que esos metodos ya llaman con el estado REAL releido, no con el que se esperaba.
+
+    private enum ModoMasivo { Aplicar, Revertir, RestablecerDefault }
+
+    private List<TweakDefinition> TweaksDelTab() =>
+        [.. App.Tweaks.All.Where(t => t.Categoria != TweakCategoria.Red)];
+
+    private TweakState EstadoConocido(TweakDefinition t) =>
+        _lastKnownTweakState.TryGetValue(t.Id, out var st) ? st : TweakState.Off;
+
+    // Candidatos de cada accion. NoAplicable queda afuera de las dos de aplicar: su toggle esta
+    // deshabilitado por algo (ej. SysMain/WSearch sin SSD) y meterlo en el lote seria prometer
+    // algo que el propio tweak ya dijo que no puede hacer.
+    private List<TweakDefinition> PendientesRecomendados() =>
+        [.. TweaksDelTab().Where(t => t.Recomendado && EstadoConocido(t) == TweakState.Off)];
+
+    private List<TweakDefinition> PendientesTodos() =>
+        [.. TweaksDelTab().Where(t => EstadoConocido(t) == TweakState.Off)];
+
+    private List<TweakDefinition> AplicadosDelTab() =>
+        [.. TweaksDelTab().Where(t => EstadoConocido(t) == TweakState.On)];
+
+    // Habilitacion + motivo. Se llama desde UpdateTweaksHeaderCounters, que ya corre despues del
+    // barrido inicial y despues de CADA cambio de estado, asi que los botones siguen la realidad
+    // sin ningun disparador propio. El prompt pide que un boton sin nada que hacer se DESHABILITE
+    // con el motivo a la vista, en vez de abrir un dialogo vacio.
+    private void UpdateTweaksBulkButtons()
+    {
+        bool ocupado = App.Worker.IsRunning;
+
+        int recom = PendientesRecomendados().Count;
+        int todos = PendientesTodos().Count;
+        int on    = AplicadosDelTab().Count;
+
+        btnTwkApplyRecom.IsEnabled = !ocupado && recom > 0;
+        btnTwkApplyRecom.ToolTip   = ocupado ? "Hay una operacion en curso."
+            : recom > 0 ? $"Aplica {recom} de los 11 tweaks recomendados que todavia no estan aplicados."
+            : "Todos los tweaks recomendados ya estan aplicados.";
+
+        btnTwkApplyAll.IsEnabled = !ocupado && todos > 0;
+        btnTwkApplyAll.ToolTip   = ocupado ? "Hay una operacion en curso."
+            : todos > 0 ? $"Aplica los {todos} tweaks de este tab que todavia no estan aplicados."
+            : "Todos los tweaks de este tab ya estan aplicados.";
+
+        btnTwkResetAll.IsEnabled = !ocupado && on > 0;
+        btnTwkResetAll.ToolTip   = ocupado ? "Hay una operacion en curso."
+            : on > 0 ? $"Deshace los {on} tweaks aplicados de este tab, cada uno por la via que tenga disponible."
+            : "No hay tweaks aplicados para restablecer.";
+    }
+
+    // ── Aplicar recomendados / Aplicar todos ───────────────────────────────────────────────
+    private async Task RunTweaksBulkApplyAsync(bool soloRecomendados)
+    {
+        var seleccion = soloRecomendados ? PendientesRecomendados() : PendientesTodos();
+        if (seleccion.Count == 0) { UpdateTweaksBulkButtons(); return; }
+
+        int reinicios = seleccion.Count(t => t.RequiereReinicio);
+
+        // Impacto alto = requiere reinicio, o es uno de los que no tienen vuelta atras automatica.
+        // Lo segundo se evalua por RestablecerDefaultAsync == null y no por EstadoReversion: son
+        // los 7 tweaks que, si el respaldo del valor original llegara a fallar, no tienen NINGUN
+        // valor de fabrica al que recurrir. Es una propiedad estable del tweak, no un estado del
+        // momento -- y sobre un candidato a aplicar (que hoy esta en Off) el estado del momento
+        // diria "sin vuelta atras" de algo que va a capturar su original en cuanto se aplique.
+        var plan = seleccion.Select(t => new PlanAction(
+            t.Categoria,
+            t.Nombre,
+            t.Descripcion
+              + (t.RequiereReinicio ? " · Requiere reiniciar el equipo." : "")
+              + (t.RestablecerDefaultAsync is null
+                    ? " · Sin valor de fabrica de Windows: si el respaldo del valor original fallara, no habria a que volver."
+                    : ""),
+            t.RequiereReinicio || t.RestablecerDefaultAsync is null ? "high" : "low")).ToList();
+
+        string queCosa = soloRecomendados ? "recomendados" : "de este tab";
+        string resumen = $"Se van a aplicar {plan.Count} tweaks {queCosa}."
+                       + (reinicios > 0
+                            ? $" {reinicios} {(reinicios == 1 ? "necesita" : "necesitan")} reiniciar el equipo para tener efecto completo."
+                            : "");
+
+        var dialog = new ConfirmOptimizationDialog(
+            plan,
+            titulo:         soloRecomendados ? "Aplicar tweaks recomendados" : "Aplicar todos los tweaks",
+            textoConfirmar: soloRecomendados ? "Aplicar recomendados" : "Aplicar todos",
+            resumen:        resumen,
+            nota:           "Cada tweak se puede revertir de a uno desde su card.")
+        { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+
+        await EjecutarMasivoAsync(
+            [.. seleccion.Select(t => (t, ModoMasivo.Aplicar))],
+            soloRecomendados ? "Aplicando tweaks recomendados" : "Aplicando todos los tweaks");
+    }
+
+    // ── Restablecer todo ───────────────────────────────────────────────────────────────────
+    // El listado distingue las TRES situaciones del corte 105, porque prometen cosas distintas:
+    // volver al valor propio del usuario no es lo mismo que escribir el de fabrica, y no avisarlo
+    // seria justo el tipo de promesa vaga que este dialogo existe para evitar.
+    private async Task RunTweaksBulkResetAsync()
+    {
+        var aplicados = AplicadosDelTab();
+        if (aplicados.Count == 0) { UpdateTweaksBulkButtons(); return; }
+
+        var conOriginal = new List<TweakDefinition>();
+        var conDefault  = new List<TweakDefinition>();
+        var sinNada     = new List<TweakDefinition>();
+        foreach (var t in aplicados)
+            switch (TweakRegistry.EstadoReversion(t))
+            {
+                case TweakRegistry.ReversionEstado.ConOriginal:           conOriginal.Add(t); break;
+                case TweakRegistry.ReversionEstado.SinOriginalConDefault: conDefault.Add(t);  break;
+                default:                                                  sinNada.Add(t);     break;
+            }
+
+        var accionables = conOriginal.Concat(conDefault).ToList();
+        if (accionables.Count == 0)
+        {
+            // Todo lo aplicado esta en estado 3: no hay nada que ejecutar. Se dice, no se abre un
+            // dialogo con una lista vacia.
+            System.Windows.MessageBox.Show(
+                "Los tweaks aplicados de este tab no tienen ninguna vuelta atras automatica: no hay "
+                + "un valor original guardado ni un valor de fabrica de Windows confiable para ellos.\n\n"
+                + string.Join("\n", sinNada.Select(t => "  · " + t.Nombre)),
+                "WinBoost - Sin vuelta atras automatica",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        int reinicios = accionables.Count(t => t.RequiereReinicio);
+
+        var plan = new List<PlanAction>();
+        plan.AddRange(conOriginal.Select(t => new PlanAction(
+            t.Categoria, t.Nombre,
+            "Revertir · Vuelve al valor que tenias antes de que WinBoost lo aplicara."
+              + (t.RequiereReinicio ? " Requiere reiniciar el equipo." : ""),
+            t.RequiereReinicio ? "high" : "low")));
+        plan.AddRange(conDefault.Select(t => new PlanAction(
+            t.Categoria, t.Nombre,
+            "Valor de fabrica · No hay un valor original guardado, se escribe el default de Windows, "
+              + "que puede no ser el que tenias."
+              + (t.RequiereReinicio ? " Requiere reiniciar el equipo." : ""),
+            t.RequiereReinicio ? "high" : "low")));
+
+        string resumen = $"Se van a deshacer {accionables.Count} tweaks: "
+                       + $"{conOriginal.Count} {(conOriginal.Count == 1 ? "vuelve" : "vuelven")} a tu valor original y "
+                       + $"{conDefault.Count} {(conDefault.Count == 1 ? "se lleva" : "se llevan")} al valor de fabrica de Windows."
+                       + (reinicios > 0
+                            ? $" {reinicios} {(reinicios == 1 ? "necesita" : "necesitan")} reiniciar el equipo."
+                            : "");
+
+        var dialog = new ConfirmOptimizationDialog(
+            plan,
+            titulo:          "Restablecer todos los tweaks",
+            textoConfirmar:  "Restablecer todo",
+            resumen:         resumen,
+            nota:            "El valor de fabrica de Windows puede no coincidir con el que tenias.",
+            noTocados:       [.. sinNada.Select(t => t.Nombre)],
+            tituloNoTocados: "Quedan como estan: sin vuelta atras automatica")
+        { Owner = this };
+        if (dialog.ShowDialog() != true) return;
+
+        var items = new List<(TweakDefinition, ModoMasivo)>();
+        items.AddRange(conOriginal.Select(t => (t, ModoMasivo.Revertir)));
+        items.AddRange(conDefault.Select(t => (t, ModoMasivo.RestablecerDefault)));
+
+        await EjecutarMasivoAsync(items, "Restableciendo tweaks");
+    }
+
+    // ── Ejecutor comun ─────────────────────────────────────────────────────────────────────
+    // SECUENCIAL, no en paralelo. El barrido de LECTURA del corte 102 si es paralelo y esta bien
+    // que lo sea, pero escribir es otra cosa:
+    //   - Varios tweaks salen a procesos externos que comparten estado global del sistema. Power y
+    //     FastStartup los dos llaman "powercfg /hibernate"; Power hace "/setactive" mientras
+    //     PoliticaTermica hace "/setacvalueindex SCHEME_CURRENT ... + /setactive SCHEME_CURRENT".
+    //     En paralelo se pisan y el ultimo en terminar gana, sin ningun error visible.
+    //   - HPET corre tres bcdedit cuyo orden importa.
+    //   - Todos escriben el mismo tweak_state.json a traves de un unico lock: en paralelo se
+    //     serializarian igual, con contencion en vez de velocidad.
+    // El ahorro seria de segundos sobre una accion que el usuario dispara a mano una vez; la
+    // correccion vale mas. Ante la duda, secuencial.
+    //
+    // Progreso: se reusa el mecanismo que la app ya tiene para operaciones largas -- App.Worker
+    // (lock IsRunning + cancelacion) + el overlay de Consola con su barra y su log en vivo, igual
+    // que TRIM/Desfrag y bloatware. No se invento nada: ademas de mostrar el avance, el overlay es
+    // modal, asi que tapa el tab y evita que el usuario toque un toggle individual en el medio del
+    // lote. La UI no se bloquea porque cada AplicarAsync hace su trabajo pesado en Task.Run.
+    private async Task EjecutarMasivoAsync(List<(TweakDefinition Def, ModoMasivo Modo)> items, string titulo)
+    {
+        if (App.Worker.IsRunning)
+        {
+            ShowToast("Ya hay una operacion en curso (revisa la Consola).");
+            return;
+        }
+
+        UpdateTweaksBulkButtons(); // los deshabilita: App.Worker.IsRunning todavia es false aca,
+        int hechos = 0;            // asi que se vuelven a evaluar al final del RunAsync
+        var fallos = new List<string>();
+
+        OpenConsoleOverlay(running: true);
+        bool completo = await App.Worker.RunAsync(async ct =>
+        {
+            // Se re-deshabilitan YA dentro del RunAsync, con IsRunning en true.
+            UpdateTweaksBulkButtons();
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                // Cancelacion SOLO entre tweaks, nunca en el medio de uno: cortar a la mitad de un
+                // Aplicar dejaria el tweak escrito a medias y sin su original capturado.
+                ct.ThrowIfCancellationRequested();
+
+                var (def, modo) = items[i];
+                App.Progress.Set(i * 100 / items.Count, $"{def.Nombre} ({i + 1} de {items.Count})...");
+
+                TweakOpResult r;
+                if (modo == ModoMasivo.Aplicar)
+                {
+                    r = await ApplyTweakAsync(def);
+                }
+                else if (modo == ModoMasivo.Revertir)
+                {
+                    // El estado pudo cambiar entre el dialogo y este momento. Si ya no hay original
+                    // se saltea con motivo, en vez de entrar a RevertTweakAsync y que su corte del
+                    // no-op (prompt 105) abra un MessageBox en medio del lote.
+                    r = TweakRegistry.EstadoReversion(def) == TweakRegistry.ReversionEstado.ConOriginal
+                        ? await RevertTweakAsync(def)
+                        : TweakOpResult.Fallo("dejo de tener un valor original guardado");
+                }
+                else
+                {
+                    r = await ResetTweakToDefaultAsync(def, confirmar: false);
+                }
+
+                if (r.Ok) hechos++;
+                else      fallos.Add($"{def.Nombre}: {r.Error}");
+            }
+            App.Progress.Set(100, "Listo");
+        }, startMsg: titulo, doneMsg: null);
+
+        // Informe honesto: nunca "listo" a secas si algo fallo, y el conteo sale de lo que
+        // realmente paso (cada operacion releyo el estado real del sistema), no de lo intentado.
+        ConsoleOperationCompleted();
+
+        string cierre = !completo && fallos.Count == 0 && hechos < items.Count
+            ? $"{titulo}: cancelado. {hechos} de {items.Count} completados."
+            : fallos.Count == 0
+                ? $"{titulo}: {hechos} de {items.Count} completados."
+                : $"{titulo}: {hechos} de {items.Count} completados, {fallos.Count} con problemas.";
+
+        App.Logger.Log(cierre, fallos.Count == 0 && completo ? "ok" : "err");
+        foreach (string f in fallos) App.Logger.Log($"  No se pudo: {f}", "err");
+
+        if (fallos.Count > 0) SetConsoleChip("Completado con errores", BrushYellow);
+        else if (!completo)   SetConsoleChip("Cancelado", BrushYellow);
+
+        ShowToast(cierre);
+        UpdateTweaksHeaderCounters(); // recalculo final sobre el estado real ya releido
     }
 
     // Fase C, Paso 1 (47_fase_c_paso1_seccion_network.txt): panel hermano de LoadTweaksTabAsync,
@@ -2954,7 +4026,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private async Task LoadNetworkTabAsync()
     {
         pnlNetwork.Children.Clear();
-        var tweaks = App.Tweaks.All.Where(t => t.Categoria == "Red").ToList();
+        var tweaks = App.Tweaks.All.Where(t => t.Categoria == TweakCategoria.Red).ToList();
         foreach (var def in tweaks)
             pnlNetwork.Children.Add(BuildTweakCard(def));
 
@@ -3327,15 +4399,51 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 status.State == TweakState.On && !App.TweakState.HasEntry(id)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
+
+        // Prompt 102: los contadores y barras de la cabecera y de los encabezados de seccion se
+        // recalculan aca porque este es el unico embudo por el que pasa TODO render de card (carga
+        // inicial y cada Aplicar/Revertir). Guardado por _tweaksLoaded: si el tab nunca se abrio,
+        // _lastKnownTweakState esta incompleto y contar daria un numero falso.
+        if (_tweaksLoaded && !_tweaksSweeping) UpdateTweaksHeaderCounters();
+
+        // Prompt 104: si la ficha esta abierta MOSTRANDO ESTE tweak, su barra de estado, su fecha,
+        // su toggle y su boton de restablecer se recalculan por el mismo embudo. Asi da igual si el
+        // cambio vino del toggle de la ficha o del de la card de atras: los dos quedan iguales.
+        if (_tweakDetailDef?.Id == id) RenderTweakDetailEstado();
     }
 
-    private async Task ApplyTweakAsync(TweakDefinition def)
+    // Prompt 106: los tres metodos de accion individual pasan a DEVOLVER su resultado. Antes lo
+    // escribian solo en el TextBlock de estado de la card, que alcanza cuando el usuario esta
+    // mirando ESA card -- pero las acciones en masa necesitan saber cuales fallaron para poder
+    // informarlo al final. Nada mas cambia: el cuerpo es el mismo y los llamadores viejos (los
+    // toggles) simplemente ignoran el valor.
+    private readonly record struct TweakOpResult(bool Ok, string? Error)
     {
-        if (!_tweakCardRefs.TryGetValue(def.Id, out var refs)) return;
+        internal static readonly TweakOpResult Exito = new(true, null);
+        internal static TweakOpResult Fallo(string motivo) => new(false, motivo);
+    }
+
+    private async Task<TweakOpResult> ApplyTweakAsync(TweakDefinition def)
+    {
+        if (!_tweakCardRefs.TryGetValue(def.Id, out var refs))
+            return TweakOpResult.Fallo("la card del tweak no esta construida");
         try
         {
             await def.AplicarAsync();
             var status = await def.LeerEstadoAsync();
+
+            // Prompt 105: la fecha pasa a ser la de la ULTIMA aplicacion, no la de la primera de la
+            // historia. Se refresca aca y no dentro de cada AplicarAsync por dos motivos: es el
+            // unico embudo por el que pasan las aplicaciones desde la UI (Tweaks y Network), y
+            // sobre todo porque los AplicarAsync solo tocan el store bajo "if (!HasEntry(id))" --
+            // ese guard protege el valor Original y NO se toca. SetAppliedAt ni mira ese campo.
+            //
+            // Solo si el tweak quedo realmente aplicado: fechar una aplicacion que no prendio
+            // seria mentir. En la PRIMERA aplicacion SaveOriginal ya escribio una fecha unos
+            // milisegundos antes; reescribirla es un no-op real (SetAppliedAt corta si el valor no
+            // cambia) y deja una sola regla en vez de dos: toda aplicacion exitosa refresca.
+            if (status.State == TweakState.On) App.TweakState.SetAppliedAt(def.Id, DateTime.Now);
+
             AdjustActiveTweaksCache(def.Id, status.State); // antes de UpdateTweakCardUi: necesita el ultimo estado conocido
             UpdateTweakCardUi(def.Id, status);
             // Mismo Motivo honesto que UpdateTweakCardUi (prompt 51) -- sin el, este texto pisaba
@@ -3347,6 +4455,15 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                 : baseText;
             refs.Status.Foreground = def.RequiereReinicio ? BrushYellow : BrushGreen;
             App.Logger.Log($"{def.Nombre}: aplicado", "ok");
+
+            // "Sin excepcion" no es lo mismo que "aplicado": una clave protegida por ACL o un
+            // NoAplicable sobrevenido dejan el tweak sin prender y eso es un fallo que la accion
+            // en masa tiene que contar como tal.
+            return status.State == TweakState.On
+                ? TweakOpResult.Exito
+                : TweakOpResult.Fallo(status.State == TweakState.NoAplicable
+                    ? $"no disponible en este equipo ({status.Motivo})"
+                    : "quedo sin aplicar");
         }
         catch (Exception ex)
         {
@@ -3355,12 +4472,29 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             UpdateTweakCardUi(def.Id, real);
             refs.Status.Text       = $"Error al aplicar: {ex.Message}";
             refs.Status.Foreground = BrushRed;
+            return TweakOpResult.Fallo(ex.Message);
         }
     }
 
-    private async Task RevertTweakAsync(TweakDefinition def)
+    private async Task<TweakOpResult> RevertTweakAsync(TweakDefinition def)
     {
-        if (!_tweakCardRefs.TryGetValue(def.Id, out var refs)) return;
+        if (!_tweakCardRefs.TryGetValue(def.Id, out var refs))
+            return TweakOpResult.Fallo("la card del tweak no esta construida");
+
+        // Prompt 105, Tarea B: el no-op silencioso se corta ACA, antes de ejecutar nada. Hasta
+        // ahora se llamaba a RevertirAsync, que devolvia sin hacer nada por su guard HasEntry, y
+        // recien despues la UI se enteraba releyendo el estado y avisaba en ambar -- el usuario
+        // veia el switch volver solo a On sin entender por que.
+        //
+        // Este es el UNICO camino de reversion de toda la app: tanto el toggle de la card
+        // (BuildCompactTweakCard / BuildTweakCard) como el de la ficha (tglTwkDet) llaman aca. Al
+        // poner el corte en este metodo los dos caminos quedan unificados sin duplicar nada.
+        if (TweakRegistry.EstadoReversion(def) != TweakRegistry.ReversionEstado.ConOriginal)
+        {
+            await ExplicarReversionImposibleAsync(def, refs);
+            return TweakOpResult.Fallo("no hay un valor original guardado");
+        }
+
         try
         {
             await def.RevertirAsync();
@@ -3374,16 +4508,26 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             // eso, no afirmar un revert que no paso.
             if (status.State == TweakState.Off)
             {
+                // Prompt 105: al revertir se limpia la fecha pero NO se borra la entrada.
+                // TweakStateStore.Remove existe y sigue sin caller a proposito: la entrada guarda
+                // el Original real del usuario, que es la unica copia que existe en todo el
+                // sistema. Un Off de LeerEstadoAsync no prueba que se haya restaurado cada valor
+                // (varios lectores son proxies parciales declarados, ej. el de TCP mira solo RSS),
+                // asi que borrarla dejaria al usuario sin nada a lo que volver si el revert se
+                // aplico a medias. Ademas mantiene el tweak en el estado 1 de reversion, que es la
+                // verdad: WinBoost si sabe que habia antes.
+                App.TweakState.SetAppliedAt(def.Id, null);
+
                 refs.Status.Text       = "Revertido a su valor original.";
                 refs.Status.Foreground = BrushLicFree;
                 App.Logger.Log($"{def.Nombre}: revertido", "ok");
+                return TweakOpResult.Exito;
             }
-            else
-            {
-                refs.Status.Text = "No se revirtio: WinBoost no tiene un valor original guardado " +
-                                    "para este tweak (puede haber sido aplicado desde la pestaña Optimizar).";
-                refs.Status.Foreground = BrushYellow;
-            }
+
+            refs.Status.Text = "No se revirtio: WinBoost no tiene un valor original guardado " +
+                                "para este tweak (puede haber sido aplicado desde la pestaña Optimizar).";
+            refs.Status.Foreground = BrushYellow;
+            return TweakOpResult.Fallo("quedo aplicado despues de revertir");
         }
         catch (Exception ex)
         {
@@ -3392,29 +4536,103 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             UpdateTweakCardUi(def.Id, real);
             refs.Status.Text       = $"Error al revertir: {ex.Message}";
             refs.Status.Foreground = BrushRed;
+            return TweakOpResult.Fallo(ex.Message);
         }
     }
 
-    // "Restablecer a default de Windows" (prompt 71): accion NUEVA, separada de "Revertir". Solo
-    // llega aca desde el boton de la card, que la UI muestra unicamente cuando def.Restablecer
-    // DefaultAsync != null (uno de los 20 "Seguro") + el tweak esta On + no hay Original capturado.
-    // NO escribe nada en TweakStateStore -- el ciclo normal de captura-en-el-primer-toggle sigue
-    // igual desde este punto.
-    private async Task ResetTweakToDefaultAsync(TweakDefinition def)
+    // Prompt 105, Tarea B: reemplaza al no-op silencioso. Se llama en vez de RevertirAsync cuando
+    // el tweak esta en estado 2 o 3, o sea cuando revertir no haria absolutamente nada.
+    //
+    // MECANISMO DE AVISO ELEGIDO: MessageBox, el mismo que ya usa ResetTweakToDefaultAsync desde el
+    // prompt 71 para el caso hermano. No se invento un dialogo nuevo, y se descartaron los otros
+    // dos mecanismos que existen en la app por motivos concretos: ShowToast es efimero y ademas no
+    // puede OFRECER una accion (no tiene botones), que es justo lo que hace falta en el estado 2; y
+    // ConfirmOptimizationDialog es una ventana propia atada al plan de Limpieza (lista de items +
+    // resumen), no un aviso generico -- reusarla obligaria a inventarle un modo "solo texto".
+    private async Task ExplicarReversionImposibleAsync(
+        TweakDefinition def,
+        (Wpf.Ui.Controls.ToggleSwitch Switch, TextBlock Status, FrameworkElement? ResetPanel) refs)
     {
-        if (def.RestablecerDefaultAsync is null) return; // defensa: no deberia pasar
-        if (!_tweakCardRefs.TryGetValue(def.Id, out var refs)) return;
+        // Primero devolver el switch a la realidad: el usuario lo apago, pero nada se revirtio. Se
+        // relee el estado real en vez de forzar On a mano, que es el principio de siempre del
+        // registro (la fuente de verdad nunca es el store, siempre LeerEstadoAsync).
+        var real = await def.LeerEstadoAsync();
+        AdjustActiveTweaksCache(def.Id, real.State);
+        UpdateTweakCardUi(def.Id, real);
 
-        var confirm = System.Windows.MessageBox.Show(
-            $"Se va a escribir el valor de fabrica de Windows para \"{def.Nombre}\".\n\n" +
-            "Esto NO restaura la configuracion que tenias antes en este equipo (WinBoost no la " +
-            "guardo) -- es el valor predeterminado de Windows, que puede o no coincidir con lo " +
-            "que tenias.\n\nContinuar?",
-            "WinBoost - Restablecer a default de Windows",
-            MessageBoxButton.YesNo, MessageBoxImage.Warning);
-        if (confirm != MessageBoxResult.Yes) return;
+        // Si el estado real ya NO es On, alguien lo revirtio por fuera de WinBoost entre el barrido
+        // y este click: no hay nada que explicar y el mensaje seria falso. La UI ya quedo bien.
+        if (real.State != TweakState.On) return;
 
+        bool hayDefault = TweakRegistry.EstadoReversion(def) == TweakRegistry.ReversionEstado.SinOriginalConDefault;
+
+        if (hayDefault)
+        {
+            // Estado 2: se explica y se ofrece la accion que SI existe, en un solo dialogo. Si
+            // acepta, se salta la confirmacion propia del reset -- este texto ya la contiene.
+            var r = System.Windows.MessageBox.Show(
+                $"No se puede revertir \"{def.Nombre}\".\n\n" + TextoVueltaConDefault +
+                "\n\nQueres escribir ahora el valor de fabrica de Windows?",
+                "WinBoost - No hay un valor original guardado",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning);
+
+            if (r == MessageBoxResult.Yes)
+            {
+                await ResetTweakToDefaultAsync(def, confirmar: false);
+                return;
+            }
+            refs.Status.Text = "No se revirtio: no hay un valor original guardado. La opcion disponible " +
+                               "es restablecer el valor de fabrica de Windows.";
+        }
+        else
+        {
+            // Estado 3: se informa y no se ofrece nada, porque no hay nada que ofrecer.
+            System.Windows.MessageBox.Show(
+                $"No se puede revertir \"{def.Nombre}\".\n\n" + TextoVueltaSinNada,
+                "WinBoost - Sin vuelta atras automatica",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+
+            refs.Status.Text = "No se revirtio: no hay un valor original guardado ni un default de " +
+                               "Windows confiable para este tweak.";
+        }
+
+        refs.Status.Foreground = BrushYellow;
+        App.Logger.Log($"{def.Nombre}: revertir no es posible (sin valor original capturado)", "skip");
+    }
+
+    // "Restablecer a default de Windows" (prompt 71): accion NUEVA, separada de "Revertir". La UI
+    // la ofrece solo cuando def.RestablecerDefaultAsync != null (uno de los 20 "Seguro") + el tweak
+    // esta On + no hay Original capturado -- o sea, el ESTADO 2 de reversion del prompt 105. NO
+    // escribe nada en TweakStateStore: el ciclo normal de captura-en-el-primer-toggle sigue igual.
+    //
+    // Prompt 105: "confirmar" existe para no encadenar DOS MessageBox. Cuando se llega aca desde el
+    // dialogo que corta el no-op al intentar revertir, ese dialogo ya trae el mismo aviso completo y
+    // el usuario ya dijo que si; volver a preguntar lo mismo seria ruido.
+    private async Task<TweakOpResult> ResetTweakToDefaultAsync(TweakDefinition def, bool confirmar = true)
+    {
+        if (def.RestablecerDefaultAsync is null)
+            return TweakOpResult.Fallo("no tiene un valor de fabrica implementado"); // defensa
+        if (!_tweakCardRefs.TryGetValue(def.Id, out var refs))
+            return TweakOpResult.Fallo("la card del tweak no esta construida");
+
+        if (confirmar)
+        {
+            var confirm = System.Windows.MessageBox.Show(
+                $"Se va a escribir el valor de fabrica de Windows para \"{def.Nombre}\".\n\n" +
+                "Esto NO restaura la configuracion que tenias antes en este equipo (WinBoost no la " +
+                "guardo) -- es el valor predeterminado de Windows, que puede o no coincidir con lo " +
+                "que tenias.\n\nContinuar?",
+                "WinBoost - Restablecer a default de Windows",
+                MessageBoxButton.YesNo, MessageBoxImage.Warning);
+            if (confirm != MessageBoxResult.Yes) return TweakOpResult.Fallo("cancelado por el usuario");
+        }
+
+        // Los dos disparadores del reset -- el panel de la card ancha de Network (refs.ResetPanel)
+        // y el boton del pie de la ficha (btnTwkDetReset) -- se deshabilitan mientras la accion
+        // corre. Para las cards compactas de Tweaks refs.ResetPanel ya es null desde el prompt 104:
+        // su boton se mudo a la ficha, y la ficha es el unico camino que llega aca en ese tab.
         if (refs.ResetPanel is not null) refs.ResetPanel.IsEnabled = false;
+        btnTwkDetReset.IsEnabled = false;
         try
         {
             await def.RestablecerDefaultAsync();
@@ -3429,6 +4647,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                     : "Restablecido al valor de fabrica de Windows.";
                 refs.Status.Foreground = def.RequiereReinicio ? BrushYellow : BrushLicFree;
                 App.Logger.Log($"{def.Nombre}: restablecido a default de Windows", "ok");
+                return TweakOpResult.Exito;
             }
             else
             {
@@ -3438,6 +4657,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
                                     "Revisa la consola.";
                 refs.Status.Foreground = BrushYellow;
                 App.Logger.Log($"{def.Nombre}: restablecer a default no dejo el tweak en Off", "err");
+                return TweakOpResult.Fallo("se escribio el default pero el tweak sigue activo");
             }
         }
         catch (Exception ex)
@@ -3447,10 +4667,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             UpdateTweakCardUi(def.Id, real);
             refs.Status.Text       = $"Error al restablecer: {ex.Message}";
             refs.Status.Foreground = BrushRed;
+            return TweakOpResult.Fallo(ex.Message);
         }
         finally
         {
             if (refs.ResetPanel is not null) refs.ResetPanel.IsEnabled = true;
+            btnTwkDetReset.IsEnabled = true;
         }
     }
 

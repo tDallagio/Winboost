@@ -22,19 +22,57 @@ public partial class ConfirmOptimizationDialog : Window
         _brushMidImp.Freeze();
     }
 
-    public ConfirmOptimizationDialog(IReadOnlyList<PlanAction> plan)
+    // Prompt 106: el dialogo pasa a servir a DOS familias de llamadores -- el plan de Limpieza
+    // (unico caller hasta ahora) y las tres acciones en masa del tab Tweaks. Todo lo nuevo es
+    // OPCIONAL y por defecto se comporta exactamente igual que antes, asi que RunLimpiezaAsync no
+    // cambio ni una linea. Se reuso este dialogo en vez de construir uno nuevo porque ya resuelve
+    // lo que el prompt pide como requisito central: recibe una lista de acciones con categoria,
+    // etiqueta, detalle e impacto, agrupa por categoria y destaca las de impacto alto.
+    //
+    // Lo unico que no encajaba era el texto fijo, que en un dialogo de tweaks habria sido falso:
+    // el titulo y el boton decian "optimizacion", el resumen decia "se aplicaran N acciones"
+    // (invalido para "Restablecer todo") y el pie afirmaba que los cambios se revierten desde
+    // Historial, cosa que NO es cierta para los tweaks (se revierten de a uno desde su propia
+    // card o ficha). Por eso los cuatro textos pasan a ser parametrizables, con el valor de
+    // siempre como default.
+    /// <param name="titulo">Barra de titulo. null = "Confirmar optimizacion".</param>
+    /// <param name="textoConfirmar">Boton primario. null = "Ejecutar optimizacion".</param>
+    /// <param name="resumen">Linea de arriba. null = el conteo generico de acciones.</param>
+    /// <param name="nota">Pie chico. null = la nota de Historial.</param>
+    /// <param name="noTocados">Items que NO se van a tocar, informados aparte de la lista.</param>
+    /// <param name="tituloNoTocados">Encabezado de ese bloque.</param>
+    public ConfirmOptimizationDialog(
+        IReadOnlyList<PlanAction> plan,
+        string? titulo          = null,
+        string? textoConfirmar  = null,
+        string? resumen         = null,
+        string? nota            = null,
+        IReadOnlyList<string>? noTocados = null,
+        string? tituloNoTocados = null)
     {
         InitializeComponent();
-        PopulatePlan(plan);
+
+        if (titulo         is not null) { lblDlgTitulo.Text = titulo; Title = titulo; }
+        if (textoConfirmar is not null) btnConfirm.Content  = textoConfirmar;
+        if (nota           is not null) lblDisclaimer.Text  = nota;
+
+        if (noTocados is { Count: > 0 })
+        {
+            lblNoTocadosTitulo.Text  = tituloNoTocados ?? "No se van a tocar";
+            lblNoTocados.Text        = string.Join(" · ", noTocados);
+            panelNoTocados.Visibility = Visibility.Visible;
+        }
+
+        PopulatePlan(plan, resumen);
     }
 
-    private void PopulatePlan(IReadOnlyList<PlanAction> plan)
+    private void PopulatePlan(IReadOnlyList<PlanAction> plan, string? resumen)
     {
         // ── Contador ─────────────────────────────────────────────────────────
         int n = plan.Count;
-        lblActionCount.Text = n == 0
+        lblActionCount.Text = resumen ?? (n == 0
             ? "No hay acciones seleccionadas."
-            : $"Se aplicaran {n} {(n == 1 ? "accion" : "acciones")} en tu sistema.";
+            : $"Se aplicaran {n} {(n == 1 ? "accion" : "acciones")} en tu sistema.");
 
         // ── Acciones de impacto alto ──────────────────────────────────────────
         var high = plan.Where(a => a.Impact == "high").ToList();
@@ -50,7 +88,12 @@ public partial class ConfirmOptimizationDialog : Window
 
         // ── Grupos por categoria ──────────────────────────────────────────────
         // Orden fijo: Seguridad > Limpieza > Rendimiento > Privacidad > Red > Servicios
-        var order = new[] { "Seguridad", "Limpieza", "Rendimiento", "Privacidad", "Red", "Servicios" };
+        // "Segundo plano" se sumo en el prompt 106: es una de las tres categorias reales de
+        // TweakDefinition desde el corte 102, y sin esto caia al final por el fallback 99. Va
+        // despues de Privacidad para que el dialogo liste en el MISMO orden que las secciones del
+        // tab Tweaks (Rendimiento, Privacidad, Segundo plano). El resto no se toco: son las
+        // categorias de PlanAction que usa el plan de Limpieza.
+        var order = new[] { "Seguridad", "Limpieza", "Rendimiento", "Privacidad", "Segundo plano", "Red", "Servicios" };
         var groups = plan
             .GroupBy(a => a.Category)
             .OrderBy(g =>

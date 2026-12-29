@@ -35,13 +35,17 @@ de licencias y modo CLI.
 - 24 tweaks de sistema con toggle individual: activarlo aplica al instante, desactivarlo
   revierte — cada tweak captura el valor original de la maquina antes del primer cambio y
   restaura ese valor exacto (no un default asumido) al desactivarse
-- Registro: GPU priority, telemetria, Cortana, Game DVR, aceleracion del mouse, efectos
-  visuales, scheduler de CPU (Win32PrioritySeparation), HAGS (Hardware-Accelerated GPU
-  Scheduling), Power Throttling
-- Servicios: Xbox, DiagTrack, Windows Error Reporting, Maps, Fax, y SysMain / Windows
-  Search (estos dos ultimos solo se ofrecen en equipos con SSD)
-- Sistema: plan de energia segun tipo de equipo (laptop/desktop), HPET, Fast Startup,
-  PageFile, politica termica
+- Agrupados en tres categorias por INTENCION (para que le sirve al usuario), no por el
+  mecanismo que tocan por dentro:
+- Rendimiento (12): prioridad de GPU para juegos, Power Throttling, aceleracion del mouse,
+  scheduler de CPU (Win32PrioritySeparation), HAGS (Hardware-Accelerated GPU Scheduling),
+  HPET, politica termica, Modo Juego, efectos visuales, PageFile, Fast Startup y plan de
+  energia segun tipo de equipo (laptop/desktop)
+- Privacidad (6): telemetria de Windows, tareas programadas de recopilacion de datos,
+  DiagTrack, Windows Error Reporting, Mapas y Geolocalizacion, Cortana
+- Segundo plano (6): SysMain y Windows Search (estos dos solo se ofrecen en equipos con
+  SSD), servicios de Xbox Live, Game DVR / Xbox Game Bar, Fax y Registro remoto, y
+  notificaciones (Toast)
 - "Restablecer a default de Windows": para los tweaks seguros que ya estaban activos sin
   que WinBoost tenga un original capturado (config externa, o una version vieja de la
   app), escribe el valor de fabrica de Windows

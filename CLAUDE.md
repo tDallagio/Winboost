@@ -84,7 +84,7 @@ Ajustes y Licencia en la fila de iconos del fondo. El indice del tab NO sigue es
 - 8 = **Network** (corte 47, Fase C Paso 1; DNS + DNSFlush sumados en el Paso 2, corte 48). Item
   `navNetwork`, en **PRINCIPAL** debajo de Tweaks. Misma mecanica que
   Tweaks: cards generadas en codigo (`LoadNetworkTabAsync`, `MainWindow.xaml.cs`) desde
-  `App.Tweaks.All` filtrado a `Categoria=="Red"` — comparten el mismo
+  `App.Tweaks.All` filtrado a `Categoria == TweakCategoria.Red` — comparten el mismo
   `_tweakCardRefs`/`BuildTweakCard`/`UpdateTweakCardUi` que Tweaks (`LoadTweaksTabAsync` excluye esa
   categoria). Nagle y TCP viven ahi (mudados desde Tweaks, misma definicion/Id, sin cambio de
   logica) junto con DisableIPv6. DNS (selector de 4 proveedores + revert real por-adaptador,
@@ -105,7 +105,7 @@ Ajustes y Licencia en la fila de iconos del fondo. El indice del tab NO sigue es
   (`OpenSystemInfoOverlay()`, boton "System Info" del Home). El monitor en vivo alimenta los medidores
   circulares del Home; el score alimenta la malla de salud del Home.
 - Tuning Avanzado: ya NO es tab (corte 56). Scheduler de CPU (Win32PrioritySeparation), HAGS y
-  Politica termica migraron a la seccion **Tweaks** (categoria "Sistema y Rendimiento"), con revert
+  Politica termica migraron a la seccion **Tweaks** (categoria `Rendimiento` desde el corte 102), con revert
   real via `TweakStateStore` en vez del viejo mecanismo que llamaba `BackupService` directo.
 - **Optimizar (clasico): ya NO es tab (corte 66).** Retirado completo: pantalla y code-behind
   exclusivo eliminados. `OptimizationService.RunAsync`/`GetPreset` **NO se tocaron** — siguen

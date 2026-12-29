@@ -100,6 +100,36 @@
       </ControlTemplate></Setter.Value></Setter>
     </Style>
 
+    <!-- Prompt 106: boton TERCIARIO para la unica accion destructiva de la cabecera de Tweaks
+         ("Restablecer todo"). No reusa BtnDanger a proposito: ese tiene fondo y borde rojos
+         permanentes y competiria visualmente con las dos acciones de arriba, cuando la intencion
+         es la contraria: que este disponible pero que no invite. En reposo es solo texto apagado,
+         sin fondo ni borde; recien al pasar el mouse toma el ambar de advertencia. -->
+    <Style x:Key="BtnGhostWarn" TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource BrushFgMuted}"/>
+      <Setter Property="FontSize" Value="11.5"/><Setter Property="Padding" Value="12,7"/>
+      <Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+      <Setter Property="RenderTransform"><Setter.Value><ScaleTransform/></Setter.Value></Setter>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+          <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+            <Setter Property="Background" Value="#141F1608"/><Setter Property="BorderBrush" Value="#40F59E0B"/>
+            <Setter Property="Foreground" Value="#F59E0B"/>
+          </Trigger>
+          <Trigger Property="IsPressed" Value="True">
+            <Setter Property="RenderTransform"><Setter.Value><ScaleTransform ScaleX="0.97" ScaleY="0.97"/></Setter.Value></Setter>
+          </Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="#3A3A3A"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+
     <Style x:Key="BtnDanger" TargetType="Button">
       <Setter Property="Background" Value="#2A0A0A"/><Setter Property="Foreground" Value="{StaticResource BrushErr}"/>
       <Setter Property="FontSize" Value="12"/><Setter Property="FontWeight" Value="SemiBold"/>
@@ -2573,14 +2603,300 @@
            registro extensible, no 5 bloques XAML a mano que haya que duplicar en la Fase B.
            No toca el tab Optimizar existente (checkboxes + Ejecutar siguen igual, en paralelo). -->
       <TabItem Header="Tweaks">
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel Margin="20,14,20,20">
-            <TextBlock Text="Toggle inmediato por tweak: prender aplica ya, apagar revierte ya."
-                       FontSize="11" Foreground="{DynamicResource BrushFgMuted}" Margin="0,0,0,14"
-                       TextWrapping="Wrap"/>
-            <StackPanel x:Name="pnlTweaks"/>
+        <!-- Prompt 102: la cabecera vive FUERA del ScrollViewer, en la fila Auto de este Grid.
+             Antes todo el tab era un unico ScrollViewer y la cabecera habria scrolleado con el
+             contenido: apenas un chip llevara el scroll hasta "Segundo plano", la cabecera se iba
+             de pantalla y los otros dos chips dejaban de ser alcanzables. Con la cabecera fija,
+             los chips siguen a mano en todo momento.
+             Presupuesto vertical: 720 de ventana - 32 de ui:TitleBar = 688 para el tab. Cabecera
+             ~112 (14 de margen + 40 de titulo/contador + 10 + 48 de la fila de chips), asi que al
+             ScrollViewer le quedan ~576 px. -->
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+
+          <!-- ── CABECERA ────────────────────────────────────────────────────────────────── -->
+          <StackPanel Grid.Row="0" Margin="20,14,20,0">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                <TextBlock Text="Tweaks" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}"/>
+                <TextBlock Text="Cada cambio se aplica al momento y se puede revertir de a uno."
+                           FontSize="11" Foreground="{DynamicResource BrushFgMuted}" Margin="0,3,0,0"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock x:Name="lblTweaksHeaderOn" Text="--" FontSize="28" FontWeight="Bold"
+                           Foreground="{StaticResource BrushAccent}" VerticalAlignment="Bottom"/>
+                <TextBlock x:Name="lblTweaksHeaderTotal" Text=" / 0" FontSize="15" FontWeight="SemiBold"
+                           Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Bottom" Margin="0,0,0,3"/>
+                <TextBlock Text="aplicados" FontSize="11" Foreground="{DynamicResource BrushFgMuted}"
+                           VerticalAlignment="Bottom" Margin="7,0,0,4"/>
+              </StackPanel>
+            </Grid>
+
+            <!-- Chips de categoria: NAVEGAN a su seccion (BringIntoView), no filtran, porque la
+                 estructura de secciones ya separa por categoria. Cada uno lleva su contador propio
+                 y una barra segmentada con un segmento por tweak, con el color de identidad de la
+                 categoria. Se arma en RenderSegmentBar, el mismo helper de las cards de Salud. -->
+            <Grid Margin="0,10,0,0">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
+                <ColumnDefinition Width="*"/>
+              </Grid.ColumnDefinitions>
+
+              <Border x:Name="chipTwkRend" Grid.Column="0" CornerRadius="8" BorderThickness="1"
+                      BorderBrush="#4022C55E" Background="{DynamicResource BrushCard}" Padding="10,7" Cursor="Hand">
+                <StackPanel>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="&#x26A1;" FontFamily="Segoe UI Symbol" FontSize="12" Foreground="#22C55E" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                      <TextBlock Text="Rendimiento" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock x:Name="lblTwkChipRend" Grid.Column="1" Text="0/0" FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center"
+                               Typography.NumeralAlignment="Tabular"/>
+                  </Grid>
+                  <Grid x:Name="segTwkChipRend" Height="5" Margin="0,6,0,0"/>
+                </StackPanel>
+              </Border>
+
+              <Border x:Name="chipTwkPriv" Grid.Column="2" CornerRadius="8" BorderThickness="1"
+                      BorderBrush="#40F59E0B" Background="{DynamicResource BrushCard}" Padding="10,7" Cursor="Hand">
+                <StackPanel>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="&#xE72E;" FontFamily="Segoe MDL2 Assets" FontSize="12" Foreground="#F59E0B" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                      <TextBlock Text="Privacidad" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock x:Name="lblTwkChipPriv" Grid.Column="1" Text="0/0" FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center"
+                               Typography.NumeralAlignment="Tabular"/>
+                  </Grid>
+                  <Grid x:Name="segTwkChipPriv" Height="5" Margin="0,6,0,0"/>
+                </StackPanel>
+              </Border>
+
+              <Border x:Name="chipTwkSegPlano" Grid.Column="4" CornerRadius="8" BorderThickness="1"
+                      BorderBrush="#40A855F7" Background="{DynamicResource BrushCard}" Padding="10,7" Cursor="Hand">
+                <StackPanel>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal">
+                      <TextBlock Text="&#x2699;" FontFamily="Segoe UI Symbol" FontSize="12" Foreground="#A855F7" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                      <TextBlock Text="Segundo plano" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BrushFg1}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock x:Name="lblTwkChipSegPlano" Grid.Column="1" Text="0/0" FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center"
+                               Typography.NumeralAlignment="Tabular"/>
+                  </Grid>
+                  <Grid x:Name="segTwkChipSegPlano" Height="5" Margin="0,6,0,0"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+
+            <!-- Prompt 106: acciones en masa, en su propia fila debajo de los chips. No van en la
+                 fila del titulo porque ahi ya conviven el titulo, el subtitulo y el contador
+                 global: los tres botones no entran sin apretar todo. Jerarquia deliberada, de
+                 mayor a menor peso visual: acento -> neutro -> fantasma. La destructiva es la que
+                 menos pesa. -->
+            <Grid Margin="0,12,0,0">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Button Grid.Column="0" x:Name="btnTwkResetAll" Content="Restablecer todo"
+                      Style="{StaticResource BtnGhostWarn}" HorizontalAlignment="Left"/>
+              <StackPanel Grid.Column="1" Orientation="Horizontal">
+                <Button x:Name="btnTwkApplyAll" Content="Aplicar todos"
+                        Style="{StaticResource BtnSec}" Margin="0,0,8,0"/>
+                <Button x:Name="btnTwkApplyRecom" Content="Aplicar recomendados"
+                        Style="{StaticResource BtnMain}"/>
+              </StackPanel>
+            </Grid>
           </StackPanel>
-        </ScrollViewer>
+
+          <!-- ── SECCIONES + GRILLA DE CARDS ─────────────────────────────────────────────── -->
+          <ScrollViewer x:Name="scrollTweaks" Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="pnlTweaks" Margin="20,14,20,20"/>
+          </ScrollViewer>
+          <!-- ── FICHA DE DETALLE (prompt 104) ────────────────────────────────────────────
+               SUPERPUESTA (Grid.RowSpan sobre cabecera + scroll, con scrim propio), no
+               empujando las secciones: con 3 secciones y grilla de 4 columnas, abrir un panel
+               en el flujo reacomodaria toda la pantalla en cada click. El scrim vive DENTRO
+               del tab, no sobre la ventana entera, para que el sidebar siga navegable.
+               El esqueleto es fijo y lo rellena el codigo (OpenTweakDetail): el contenido
+               depende del tweak, pero los bloques y su orden no.
+               Alto: MaxHeight en vez de Height fija, y el cuerpo en un ScrollViewer. Con los
+               campos nuevos vacios, que es como queda este corte, la ficha se encoge a lo
+               que realmente tiene y no se ve como un formulario a medio llenar. -->
+          <Border x:Name="tweakDetailOverlay" Grid.Row="0" Grid.RowSpan="2"
+                  Background="#B3000000" Panel.ZIndex="150" Visibility="Collapsed">
+            <Border Width="680" MaxHeight="600" VerticalAlignment="Center" HorizontalAlignment="Center"
+                    Background="#94141414" CornerRadius="12"
+                    BorderBrush="{DynamicResource BrushBorder}" BorderThickness="1">
+              <Border.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="3" Opacity="0.6" Color="#000000"/></Border.Effect>
+              <Grid>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto"/>
+                  <RowDefinition Height="Auto"/>
+                  <RowDefinition Height="*"/>
+                  <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <!-- 1. ENCABEZADO: glifo de categoria + nombre + chips + cerrar -->
+                <Grid Grid.Row="0" Margin="20,16,20,14">
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                  </Grid.ColumnDefinitions>
+                  <TextBlock x:Name="lblTwkDetGlifo" Grid.Column="0" FontSize="20"
+                             VerticalAlignment="Top" Margin="0,0,12,0"/>
+                  <StackPanel Grid.Column="1">
+                    <TextBlock x:Name="lblTwkDetNombre" FontSize="15" FontWeight="SemiBold"
+                               TextWrapping="Wrap" Foreground="{DynamicResource BrushFg1}"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+                      <Border x:Name="brdTwkDetCat" CornerRadius="4" Padding="7,2" BorderThickness="1">
+                        <TextBlock x:Name="lblTwkDetCat" FontSize="10" FontWeight="SemiBold"/>
+                      </Border>
+                      <Border x:Name="brdTwkDetRecom" CornerRadius="4" Padding="7,2" Margin="6,0,0,0"
+                              BorderThickness="1" BorderBrush="#4000C8FF" Background="#1400C8FF"
+                              Visibility="Collapsed"
+                              ToolTip="Efecto real y documentado, riesgo bajo, reversible, y no te saca una funcion que probablemente quieras.">
+                        <TextBlock Text="RECOMENDADO" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource BrushAccent}"/>
+                      </Border>
+                      <Border x:Name="brdTwkDetReinicio" CornerRadius="4" Padding="7,2" Margin="6,0,0,0"
+                              BorderThickness="1" BorderBrush="#40F59E0B"
+                              Background="{DynamicResource BrushCtrl}" Visibility="Collapsed">
+                        <TextBlock Text="REQUIERE REINICIO" FontSize="10" FontWeight="SemiBold" Foreground="#F59E0B"/>
+                      </Border>
+                    </StackPanel>
+                  </StackPanel>
+                  <Button x:Name="btnTwkDetClose" Grid.Column="2" Content="Cerrar"
+                          Style="{StaticResource BtnSec}" Padding="12,4" FontSize="11" VerticalAlignment="Top"/>
+                </Grid>
+
+                <!-- 2. BARRA DE ESTADO: aplicado / sin aplicar, con la fecha si la hay -->
+                <Border x:Name="brdTwkDetEstado" Grid.Row="1" Margin="20,0,20,0"
+                        CornerRadius="6" Padding="12,9" BorderThickness="1">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Ellipse x:Name="dotTwkDetEstado" Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                    <TextBlock x:Name="lblTwkDetEstado" Grid.Column="1" FontSize="12" FontWeight="SemiBold"
+                               VerticalAlignment="Center" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="lblTwkDetFecha" Grid.Column="2" FontSize="11"
+                               Foreground="{DynamicResource BrushFgMuted}" VerticalAlignment="Center"
+                               Margin="10,0,0,0"/>
+                  </Grid>
+                </Border>
+
+                <!-- 3-5. CUERPO -->
+                <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto" Margin="20,16,20,0">
+                  <StackPanel Margin="0,0,4,0">
+
+                    <!-- 3. QUE HACE: DescripcionLarga si existe, si no la Descripcion corta.
+                         Este es el degradado principal del corte: con DescripcionLarga vacia en
+                         los 27, lo que se ve es la descripcion corta de siempre, que es una
+                         frase completa y bien formada. No hay encabezado huerfano ni hueco. -->
+                    <TextBlock Text="QUE HACE" FontSize="9" FontWeight="SemiBold" Foreground="#555555"/>
+                    <TextBlock x:Name="lblTwkDetQueHace" FontSize="12" LineHeight="18"
+                               LineStackingStrategy="BlockLineHeight"
+                               Foreground="{DynamicResource BrushFg2}" TextWrapping="Wrap" Margin="0,7,0,0"/>
+
+                    <!-- 4. QUE CAMBIA: objetivo tecnico (derivado o manual) + aviso de reinicio +
+                         bloque Original/Resultante. Colapsado entero cuando no hay objetivo
+                         tecnico disponible: sin encabezado vacio. -->
+                    <StackPanel x:Name="pnlTwkDetQueCambia" Margin="0,18,0,0" Visibility="Collapsed">
+                      <TextBlock Text="QUE CAMBIA" FontSize="9" FontWeight="SemiBold" Foreground="#555555"/>
+                      <TextBlock x:Name="lblTwkDetObjetivoTipo" FontSize="11" TextWrapping="Wrap"
+                                 LineHeight="18" LineStackingStrategy="BlockLineHeight"
+                                 Foreground="{DynamicResource BrushFgMuted}" Margin="0,7,0,0"/>
+                      <StackPanel x:Name="pnlTwkDetObjetivo" Margin="0,6,0,0"/>
+                      <TextBlock x:Name="lblTwkDetReinicioNota" FontSize="11" Foreground="#F59E0B"
+                                 TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"
+                                 Text="Necesita reiniciar el equipo para tener efecto completo."/>
+
+                      <StackPanel x:Name="pnlTwkDetComparacion" Margin="0,14,0,0" Visibility="Collapsed">
+                        <TextBlock Text="ORIGINAL GUARDADO / VALOR RESULTANTE" FontSize="9"
+                                   FontWeight="SemiBold" Foreground="#555555"/>
+                        <StackPanel x:Name="pnlTwkDetComparacionFilas" Margin="0,7,0,0"/>
+                      </StackPanel>
+                    </StackPanel>
+
+                    <!-- 5. ADVERTENCIA: solo si el tweak tiene texto propio. Tratamiento de AVISO
+                         (ambar), no de error. Con Advertencia vacia en los 27, este bloque no se
+                         ve en ningun tweak todavia. -->
+                    <Border x:Name="brdTwkDetAdvertencia" Margin="0,18,0,0" CornerRadius="6"
+                            Padding="12,10" BorderThickness="1" BorderBrush="#40F59E0B"
+                            Background="#141F1608" Visibility="Collapsed">
+                      <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                          <TextBlock Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                     Foreground="#F59E0B" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                          <TextBlock Text="ANTES DE APLICARLO" FontSize="9" FontWeight="SemiBold"
+                                     Foreground="#F59E0B" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock x:Name="lblTwkDetAdvertencia" FontSize="12" LineHeight="18"
+                                   LineStackingStrategy="BlockLineHeight"
+                                   Foreground="{DynamicResource BrushFg2}" TextWrapping="Wrap"/>
+                      </StackPanel>
+                    </Border>
+
+                  </StackPanel>
+                </ScrollViewer>
+
+                <!-- 6. PIE: aviso de vuelta atras (prompt 105) + toggle.
+                     El aviso reemplaza al texto fijo que acompañaba al boton de restablecer: ahora
+                     lo escribe el codigo segun el ESTADO DE REVERSION del tweak (ver
+                     TweakRegistry.ReversionEstado). Estado 1: no se muestra, el bloque
+                     "Original / Resultante" del cuerpo ya lo cuenta. Estado 2: texto + boton.
+                     Estado 3: SOLO texto, sin boton, porque no se ofrece una accion inutil.
+                     Tratamiento de AVISO (ambar), no de error: es una limitacion real de la
+                     herramienta, no una falla del usuario ni algo roto. -->
+                <Border Grid.Row="3" Margin="20,16,20,0" BorderThickness="0,1,0,0"
+                        BorderBrush="{DynamicResource BrushBorder}">
+                  <StackPanel Margin="0,14,0,16">
+
+                    <Border x:Name="brdTwkDetVuelta" CornerRadius="6" Padding="12,10" Margin="0,0,0,12"
+                            BorderThickness="1" BorderBrush="#40F59E0B" Background="#141F1608"
+                            Visibility="Collapsed">
+                      <StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                          <TextBlock Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                     Foreground="#F59E0B" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                          <TextBlock Text="SOBRE LA VUELTA ATRAS" FontSize="9" FontWeight="SemiBold"
+                                     Foreground="#F59E0B" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock x:Name="lblTwkDetVuelta" FontSize="11.5" LineHeight="17"
+                                   LineStackingStrategy="BlockLineHeight"
+                                   Foreground="{DynamicResource BrushFg2}" TextWrapping="Wrap"/>
+                        <Button x:Name="btnTwkDetReset" Content="Restablecer a default de Windows"
+                                Style="{StaticResource BtnSec}" Padding="12,5" FontSize="11"
+                                HorizontalAlignment="Left" Margin="0,10,0,0" Visibility="Collapsed"/>
+                      </StackPanel>
+                    </Border>
+
+                    <Grid>
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock x:Name="lblTwkDetToggle" FontSize="11.5" FontWeight="SemiBold"
+                                   Foreground="{DynamicResource BrushFg2}" VerticalAlignment="Center"
+                                   Margin="0,0,10,0"/>
+                        <ui:ToggleSwitch x:Name="tglTwkDet" VerticalAlignment="Center"/>
+                      </StackPanel>
+                    </Grid>
+
+                  </StackPanel>
+                </Border>
+
+              </Grid>
+            </Border>
+          </Border>
+        </Grid>
       </TabItem>
 
       <!-- TAB NETWORK (9, era 10) — Fase C, Paso 1 (47_fase_c_paso1_seccion_network.txt). Misma mecanica

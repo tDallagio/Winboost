@@ -22,6 +22,26 @@ public sealed record TweakStatus(TweakState State, string? Motivo = null)
     public static TweakStatus NotApplicable(string motivo) => new(TweakState.NoAplicable, motivo);
 }
 
+// Prompt 102: los nombres de categoria dejan de ser strings literales sueltos. Antes vivian
+// repetidos en las 27 definiciones y en los dos filtros de MainWindow.xaml.cs, sin nada que
+// vinculara unos con otros: un typo o un renombre a medias no daba error de compilacion, solo
+// una pestaña vacia o duplicada en silencio. La superficie era chica (27 asignaciones + 2
+// comparaciones), asi que centralizarla es barato y cierra ese hueco.
+//
+// OJO: este set es el de TweakDefinition.Categoria y NADA MAS. Conviven en el proyecto otros
+// tres universos de "categoria" que reusan varios de estos mismos nombres y NO deben tocarse
+// desde aca: SystemInfoService.AuditDefs (los 17 checks del health score del Home),
+// PlanAction.Category (ConfirmOptimizationDialog) y DetectedApp.Category (Bloatware).
+public static class TweakCategoria
+{
+    public const string Rendimiento  = "Rendimiento";
+    public const string Privacidad   = "Privacidad";
+    public const string SegundoPlano = "Segundo plano";
+    // "Red" es el unico que ademas se compara por valor, en los dos filtros que separan el tab
+    // Tweaks del tab Network (LoadTweaksTabAsync / LoadNetworkTabAsync).
+    public const string Red          = "Red";
+}
+
 public sealed record TweakDefinition(
     string Id,
     string Nombre,
@@ -38,7 +58,44 @@ public sealed record TweakDefinition(
     // para cualquier otro elemento del registro que no sea TweakDefinition. La UI muestra el
     // boton "Restablecer a default de Windows" solo si esto != null Y el tweak esta On Y no hay
     // Original capturado -- el mismo escenario que hoy bloquea "Revertir".
-    Func<Task>? RestablecerDefaultAsync = null);
+    Func<Task>? RestablecerDefaultAsync = null,
+
+    // ══ Prompt 104 (104_tweaks_campos_y_ficha_detalle.txt) ═════════════════════════════════
+    // Cuatro campos para la ficha de detalle del tab Tweaks. Se agregan VACIOS a proposito: el
+    // contenido son entre 66 y 81 textos que van en cortes posteriores, en tandas. La ficha ya
+    // esta escrita para degradar limpio con los cuatro en su valor por defecto.
+    //
+    // Van despues de RestablecerDefaultAsync y todos con default, asi que las 27 definiciones de
+    // arriba no cambian ni un caracter (ademas todas usan argumentos con NOMBRE, no posicionales).
+
+    // 2 a 4 parrafos en lenguaje llano. NO reemplaza a Descripcion: conviven, la corta es la
+    // semilla y ademas es el fallback de la ficha mientras esta este vacia.
+    string? DescripcionLarga = null,
+
+    // Contras REALES de este tweak concreto. La ficha solo muestra la seccion si tiene contenido:
+    // un "sin advertencias" generico seria ruido, y una advertencia inventada seria peor.
+    string? Advertencia = null,
+
+    // Prompt 106: poblado y en uso. Alimenta la accion "Aplicar recomendados" de la cabecera del
+    // tab y la marca de la card. 11 de los 27 lo tienen en true.
+    //
+    // CRITERIO, escrito aca para que nadie lo revierta por intuicion. Un tweak es recomendado si
+    // se cumplen las CUATRO condiciones: (1) su efecto es real y documentado, (2) el riesgo de
+    // romper algo es bajo, (3) es reversible, y (4) no le quita al usuario una funcion que
+    // probablemente quiera.
+    //
+    // Consecuencia deliberada: la mayoria de los tweaks de RENDIMIENTO no califican -- dependen del
+    // driver o del equipo (HAGS, GPUPrio, PoliticaTermica), piden reinicio (HPET, PageFile), o
+    // tienen evidencia floja (Win32PrioritySep, GameMode). El conjunto recomendado es conservador a
+    // proposito: 6 de Privacidad, 3 de Segundo plano y solo 2 de Rendimiento. Los 3 de Red quedan
+    // fuera por definicion -- viven en el tab Network, que no tiene acciones en masa.
+    bool Recomendado = false,
+
+    // Que toca el tweak, escrito a mano. SOLO para la familia imperativa (logica dentro de la
+    // funcion, procesos externos/COM/WMI), donde no hay nada declarativo que leer. Las otras dos
+    // familias NO lo usan: su objetivo se deriva por codigo (ver DerivarObjetivo mas abajo), asi
+    // que escribirlo aca seria duplicar un dato que ya existe y que podria desincronizarse.
+    string? ObjetivoTecnicoManual = null);
 
 public sealed class TweakRegistry
 {
@@ -52,40 +109,43 @@ public sealed class TweakRegistry
                 Id:               "Telemetry",
                 Nombre:           "Telemetria de Windows",
                 Descripcion:      "Detiene el envio de datos de diagnostico y uso de Windows a Microsoft.",
-                Categoria:        "Privacidad",
+                Categoria:        TweakCategoria.Privacidad,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyTelemetryAsync,
                 RevertirAsync:    RevertTelemetryAsync,
                 LeerEstadoAsync:  ReadTelemetryAsync,
-                RestablecerDefaultAsync: () => WriteRegDefaultsAsync(TelemetryDefaults())),
+                RestablecerDefaultAsync: () => WriteRegDefaultsAsync(TelemetryDefaults()),
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "SvcDiag",
                 Nombre:           "Servicio de telemetria (DiagTrack)",
                 Descripcion:      "Deshabilita el servicio Connected User Experiences and Telemetry, que recopila datos de diagnostico en segundo plano.",
-                Categoria:        "Servicios",
+                Categoria:        TweakCategoria.Privacidad,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplySvcDiagAsync,
                 RevertirAsync:    RevertSvcDiagAsync,
                 LeerEstadoAsync:  ReadSvcDiagAsync,
-                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync([SvcDiagName], 2)),
+                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync([SvcDiagName], 2),
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "Tasks",
                 Nombre:           "Tareas programadas de recopilacion de datos",
                 Descripcion:      "Deshabilita 5 tareas programadas que Windows usa para recopilar datos de diagnostico, compatibilidad y uso.",
-                Categoria:        "Privacidad",
+                Categoria:        TweakCategoria.Privacidad,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyTasksAsync,
                 RevertirAsync:    RevertTasksAsync,
                 LeerEstadoAsync:  ReadTasksAsync,
-                RestablecerDefaultAsync: RestablecerTasksDefaultAsync),
+                RestablecerDefaultAsync: RestablecerTasksDefaultAsync,
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "TCP",
                 Nombre:           "TCP/IP para gaming",
                 Descripcion:      "Ajusta auto-tuning, RSS y TCP Fast Open para reducir latencia de red en juegos online.",
-                Categoria:        "Red",
+                Categoria:        TweakCategoria.Red,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyTcpAsync,
                 RevertirAsync:    RevertTcpAsync,
@@ -95,7 +155,7 @@ public sealed class TweakRegistry
                 Id:               "PageFile",
                 Nombre:           "Archivo de paginacion (PageFile)",
                 Descripcion:      "Fija el tamano del archivo de paginacion segun la RAM detectada, en vez de dejarlo en gestion automatica de Windows.",
-                Categoria:        "Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: true,
                 AplicarAsync:     ApplyPageFileAsync,
                 RevertirAsync:    RevertPageFileAsync,
@@ -108,7 +168,7 @@ public sealed class TweakRegistry
                 Id:               "GPUPrio",
                 Nombre:           "Prioridad de GPU para juegos",
                 Descripcion:      "Sube la prioridad de GPU y CPU que Windows asigna a los juegos en primer plano.",
-                Categoria:        "Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplyRegEntriesAsync("GPUPrio", GpuPrioEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("GPUPrio", GpuPrioEntries()),
@@ -118,7 +178,7 @@ public sealed class TweakRegistry
                 Id:               "PowerThrot",
                 Nombre:           "Power Throttling",
                 Descripcion:      "Evita que Windows reduzca la frecuencia de CPU para ahorrar energia en procesos activos.",
-                Categoria:        "Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplyRegEntriesAsync("PowerThrot", PowerThrotEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("PowerThrot", PowerThrotEntries()),
@@ -129,28 +189,30 @@ public sealed class TweakRegistry
                 Id:               "MouseAccel",
                 Nombre:           "Aceleracion del mouse",
                 Descripcion:      "Desactiva la aceleracion del mouse para que el movimiento sea 1:1, sin curvas que dependan de la velocidad.",
-                Categoria:        "Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: true,
                 AplicarAsync:     ApplyMouseAccelAsync,
                 RevertirAsync:    RevertMouseAccelAsync,
                 LeerEstadoAsync:  () => ReadRegEntriesAsync(MouseAccelEntries()),
-                RestablecerDefaultAsync: RestablecerMouseAccelDefaultAsync),
+                RestablecerDefaultAsync: RestablecerMouseAccelDefaultAsync,
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "GameDVR",
                 Nombre:           "Game DVR / Xbox Game Bar",
                 Descripcion:      "Desactiva la grabacion en segundo plano de Xbox Game Bar, que puede consumir recursos mientras jugas.",
-                Categoria:        "Privacidad",
+                Categoria:        TweakCategoria.SegundoPlano,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplyRegEntriesAsync("GameDVR", GameDvrEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("GameDVR", GameDvrEntries()),
-                LeerEstadoAsync:  () => ReadRegEntriesAsync(GameDvrEntries())),
+                LeerEstadoAsync:  () => ReadRegEntriesAsync(GameDvrEntries()),
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "GameMode",
                 Nombre:           "Modo Juego de Windows",
                 Descripcion:      "Desactiva el Modo Juego automatico de Windows (en algunos sistemas AMD/Ryzen evita microcortes).",
-                Categoria:        "Privacidad",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplyRegEntriesAsync("GameMode", GameModeEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("GameMode", GameModeEntries()),
@@ -161,18 +223,19 @@ public sealed class TweakRegistry
                 Id:               "Cortana",
                 Nombre:           "Cortana",
                 Descripcion:      "Desactiva Cortana via politica de grupo.",
-                Categoria:        "Privacidad",
+                Categoria:        TweakCategoria.Privacidad,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplyRegEntriesAsync("Cortana", CortanaEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("Cortana", CortanaEntries()),
                 LeerEstadoAsync:  () => ReadRegEntriesAsync(CortanaEntries()),
-                RestablecerDefaultAsync: () => WriteRegDefaultsAsync(CortanaDefaults())),
+                RestablecerDefaultAsync: () => WriteRegDefaultsAsync(CortanaDefaults()),
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "Notif",
                 Nombre:           "Notificaciones (Toast)",
                 Descripcion:      "Desactiva las notificaciones emergentes de Windows para no interrumpir mientras jugas o trabajas.",
-                Categoria:        "Privacidad",
+                Categoria:        TweakCategoria.SegundoPlano,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplyRegEntriesAsync("Notif", NotifEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("Notif", NotifEntries()),
@@ -183,7 +246,7 @@ public sealed class TweakRegistry
                 Id:               "Nagle",
                 Nombre:           "Algoritmo de Nagle",
                 Descripcion:      "Desactiva el algoritmo de Nagle en los adaptadores de red activos para reducir la latencia de red.",
-                Categoria:        "Red",
+                Categoria:        TweakCategoria.Red,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyNagleAsync,
                 RevertirAsync:    RevertNagleAsync,
@@ -194,12 +257,13 @@ public sealed class TweakRegistry
                 Id:               "Visual",
                 Nombre:           "Efectos visuales",
                 Descripcion:      "Reduce animaciones y efectos visuales de Windows para priorizar rendimiento sobre estetica. En equipos con 8 GB de RAM o menos, ademas desactiva la transparencia.",
-                Categoria:        "Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyVisualAsync,
                 RevertirAsync:    RevertVisualAsync,
                 LeerEstadoAsync:  ReadVisualAsync,
-                RestablecerDefaultAsync: RestablecerVisualDefaultAsync),
+                RestablecerDefaultAsync: RestablecerVisualDefaultAsync,
+                Recomendado:      true),
 
             // ── Fase B, Tanda 2 (44_fase_b_tanda_2_servicios.txt) ──────────────────────────
             // Extiende el patron de servicios validado por SvcDiag (piloto) a 2-3 servicios por
@@ -209,7 +273,7 @@ public sealed class TweakRegistry
                 Id:               "SvcXbox",
                 Nombre:           "Servicios de Xbox Live",
                 Descripcion:      "Deshabilita XblAuthManager, XblGameSave y XboxNetApiSvc, usados para el login y el guardado en la nube de Xbox/Game Pass.",
-                Categoria:        "Servicios",
+                Categoria:        TweakCategoria.SegundoPlano,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplySvcEntriesAsync("SvcXbox", SvcXboxNames),
                 RevertirAsync:    () => RevertSvcEntriesAsync("SvcXbox", SvcXboxNames),
@@ -220,33 +284,36 @@ public sealed class TweakRegistry
                 Id:               "SvcWER",
                 Nombre:           "Informes de error de Windows (WerSvc)",
                 Descripcion:      "Deshabilita el servicio de Windows Error Reporting, que envia informes de errores y fallos a Microsoft.",
-                Categoria:        "Servicios",
+                Categoria:        TweakCategoria.Privacidad,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplySvcEntriesAsync("SvcWER", SvcWerNames),
                 RevertirAsync:    () => RevertSvcEntriesAsync("SvcWER", SvcWerNames),
                 LeerEstadoAsync:  ReadSvcWerAsync,
-                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync(SvcWerNames, 3)),
+                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync(SvcWerNames, 3),
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "SvcMaps",
                 Nombre:           "Servicios de Mapas y Geolocalizacion",
                 Descripcion:      "Deshabilita MapsBroker y lfsvc (Geolocation), usados por apps que descargan mapas sin conexion o necesitan tu ubicacion.",
-                Categoria:        "Servicios",
+                Categoria:        TweakCategoria.Privacidad,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplySvcEntriesAsync("SvcMaps", SvcMapsNames),
                 RevertirAsync:    () => RevertSvcEntriesAsync("SvcMaps", SvcMapsNames),
                 LeerEstadoAsync:  ReadSvcMapsAsync,
-                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync(SvcMapsNames, 3)),
+                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync(SvcMapsNames, 3),
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "SvcFax",
                 Nombre:           "Servicios de Fax y Registro remoto",
                 Descripcion:      "Deshabilita Fax y RemoteRegistry, en desuso en la gran mayoria de los equipos modernos.",
-                Categoria:        "Servicios",
+                Categoria:        TweakCategoria.SegundoPlano,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplySvcEntriesAsync("SvcFax", SvcFaxNames),
                 RevertirAsync:    () => RevertSvcEntriesAsync("SvcFax", SvcFaxNames),
-                LeerEstadoAsync:  ReadSvcFaxAsync),
+                LeerEstadoAsync:  ReadSvcFaxAsync,
+                Recomendado:      true),
 
             // ── Fase B, Tanda 3 (45_fase_b_tanda_3_hpet_faststartup.txt) ───────────────────
 
@@ -254,7 +321,7 @@ public sealed class TweakRegistry
                 Id:               "HPET",
                 Nombre:           "HPET (temporizador de plataforma)",
                 Descripcion:      "Desactiva el temporizador HPET como reloj de plataforma para que Windows use el TSC de la CPU, reduciendo la sobrecarga del timer en juegos sensibles a la latencia.",
-                Categoria:        "Sistema y Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: true,
                 AplicarAsync:     ApplyHpetAsync,
                 RevertirAsync:    RevertHpetAsync,
@@ -265,7 +332,7 @@ public sealed class TweakRegistry
                 Id:               "FastStartup",
                 Nombre:           "Inicio rapido (Fast Startup)",
                 Descripcion:      "Desactiva el inicio rapido y la hibernacion de Windows, que pueden causar problemas de arranque con actualizaciones de drivers, doble arranque o discos NVMe.",
-                Categoria:        "Sistema y Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyFastStartupAsync,
                 RevertirAsync:    RevertFastStartupAsync,
@@ -273,24 +340,28 @@ public sealed class TweakRegistry
                 RestablecerDefaultAsync: RestablecerFastStartupDefaultAsync),
 
             // ── Fase B, Tanda 4 (46_fase_b_tanda_4_svcsysmain_svcwsearch.txt) ──────────────
-            // Cierra la categoria Servicios (7/7).
+            // Cierra la familia de MECANISMO "servicios de Windows": 7 tweaks en total (SvcDiag, SvcXbox,
+    // SvcWER, SvcMaps, SvcFax, SvcSysMain, SvcWSearch). Decia "la categoria Servicios (7/7)", del
+    // reparto por mecanismo que el prompt 102 retiro -- esos 7 hoy estan repartidos entre
+    // Privacidad y Segundo plano segun su INTENCION, no segun como estan implementados.
 
             new TweakDefinition(
                 Id:               "SvcSysMain",
                 Nombre:           "Superfetch (SysMain)",
                 Descripcion:      "Deshabilita SysMain (Superfetch), que precarga apps en RAM segun el uso -- pensado para HDD, sin beneficio real en discos SSD/NVMe.",
-                Categoria:        "Servicios",
+                Categoria:        TweakCategoria.SegundoPlano,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplySvcIfSsdAsync("SvcSysMain", "SysMain"),
                 RevertirAsync:    () => RevertSvcIfSsdAsync("SvcSysMain", "SysMain"),
                 LeerEstadoAsync:  () => ReadSvcIfSsdAsync("SysMain"),
-                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync(["SysMain"], 2)),
+                RestablecerDefaultAsync: () => RestablecerSvcDefaultAsync(["SysMain"], 2),
+                Recomendado:      true),
 
             new TweakDefinition(
                 Id:               "SvcWSearch",
                 Nombre:           "Busqueda de Windows (WSearch)",
                 Descripcion:      "Deshabilita WSearch, el indexado de archivos de Windows -- pensado para acelerar busquedas en HDD, innecesario en discos SSD/NVMe.",
-                Categoria:        "Servicios",
+                Categoria:        TweakCategoria.SegundoPlano,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplySvcIfSsdAsync("SvcWSearch", "WSearch"),
                 RevertirAsync:    () => RevertSvcIfSsdAsync("SvcWSearch", "WSearch"),
@@ -309,7 +380,7 @@ public sealed class TweakRegistry
                 Id:               "DisableIPv6",
                 Nombre:           "Preferir IPv4 sobre IPv6",
                 Descripcion:      "IPv6 sigue activo; Windows prefiere IPv4 cuando ambos estan disponibles en la red. Seguro en cualquier red, incluidas las IPv6-nativas.",
-                Categoria:        "Red",
+                Categoria:        TweakCategoria.Red,
                 RequiereReinicio: true,
                 AplicarAsync:     () => ApplyRegEntriesAsync("DisableIPv6", DisableIpv6Entries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("DisableIPv6", DisableIpv6Entries()),
@@ -324,7 +395,7 @@ public sealed class TweakRegistry
                 Id:               "Power",
                 Nombre:           "Plan de energia de alto rendimiento",
                 Descripcion:      "En equipos de escritorio activa Ultimate Performance, apaga la hibernacion y el apagado de pantalla en CA. En laptops activa Alto Rendimiento sin tocar la hibernacion, para no vaciar la bateria.",
-                Categoria:        "Sistema y Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyPowerAsync,
                 RevertirAsync:    RevertPowerAsync,
@@ -342,7 +413,7 @@ public sealed class TweakRegistry
                 Id:               "Win32PrioritySep",
                 Nombre:           "Scheduler de CPU (prioridad al proceso activo)",
                 Descripcion:      "Da mas prioridad de CPU al proceso en primer plano frente a los de fondo (0x28). El efecto varia segun el sistema y el juego: puede notarse en la fluidez percibida y en los 1% low, o no notarse en hardware moderno.",
-                Categoria:        "Sistema y Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     () => ApplyRegEntriesAsync("Win32PrioritySep", Win32PrioritySepEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("Win32PrioritySep", Win32PrioritySepEntries()),
@@ -352,7 +423,7 @@ public sealed class TweakRegistry
                 Id:               "HAGS",
                 Nombre:           "Aceleracion de GPU por hardware (HAGS)",
                 Descripcion:      "Delega el scheduling de frames de GPU al hardware en lugar del driver de pantalla. Reduce latencia de GPU en juegos y aplicaciones graficas intensivas. Requiere Windows 10 v2004+ y GPU compatible.",
-                Categoria:        "Sistema y Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: true,
                 AplicarAsync:     () => ApplyRegEntriesAsync("HAGS", HagsEntries()),
                 RevertirAsync:    () => RevertRegEntriesAsync("HAGS", HagsEntries()),
@@ -363,7 +434,7 @@ public sealed class TweakRegistry
                 Id:               "PoliticaTermica",
                 Nombre:           "Politica termica activa",
                 Descripcion:      "Activa: el plan de energia permite maxima frecuencia de CPU y ventiladores para mantener temperatura. Pasiva (default de Windows): el sistema reduce frecuencia de CPU antes de acelerar ventiladores (mas silencioso, algo menos de rendimiento).",
-                Categoria:        "Sistema y Rendimiento",
+                Categoria:        TweakCategoria.Rendimiento,
                 RequiereReinicio: false,
                 AplicarAsync:     ApplyCoolingAsync,
                 RevertirAsync:    RevertCoolingAsync,
@@ -1845,6 +1916,471 @@ public sealed class TweakRegistry
             key?.SetValue("HiberbootEnabled", 1, RegistryValueKind.DWord);
         RunProcess("powercfg", "/hibernate on");
     });
+
+    // ══ Prompt 104 (104_tweaks_campos_y_ficha_detalle.txt) ═════════════════════════════════
+    // ── Objetivo tecnico DERIVADO (Tarea B) ────────────────────────────────────────────────
+    // El relevamiento del corte 101 dejo tres familias. En dos de ellas el "que toca" ya esta
+    // escrito como DATO en este mismo archivo y lo puede leer el codigo, asi que no hace falta
+    // (ni conviene) escribirlo a mano en una descripcion:
+    //
+    //   - Declarativos de registro: sus RegEntry[] traen hive, subkey, nombre de valor, tipo y
+    //     valor objetivo. 12 tweaks.
+    //   - Servicios: su string[] de nombres de servicio. 7 tweaks.
+    //
+    // Los 8 restantes son imperativos (la logica vive dentro de la funcion y sale a bcdedit,
+    // netsh, powercfg, schtasks, WMI o TuningService) -- no hay nada declarativo que leer, asi que
+    // usan ObjetivoTecnicoManual, que este corte deja vacio a proposito.
+    //
+    // Por que un switch por Id y no un campo nuevo en TweakDefinition: el vinculo definicion ->
+    // entries hoy pasa por lambdas (AplicarAsync: () => ApplyRegEntriesAsync("GameDVR",
+    // GameDvrEntries())), que no son inspeccionables. Un campo nuevo obligaria a repetir el array
+    // en cada definicion, que es exactamente la duplicacion que se quiere evitar. El switch llama
+    // a los MISMOS metodos que usa Apply, asi que la fuente de verdad sigue siendo una sola: si
+    // mañana cambia GameDvrEntries(), la ficha cambia sola.
+    //
+    // NO entran a la derivacion, con motivo, aunque toquen el registro:
+    //   - Nagle: la lista de claves es dinamica (una subkey por adaptador con IP DHCP, enumerada
+    //     en vivo). Derivarla exigiria leer el registro para poder DIBUJAR la ficha, y ademas
+    //     mostraria GUIDs de adaptador que no le dicen nada al usuario.
+    //   - FastStartup: solo la mitad es declarativa (HiberbootEnabled); la otra mitad es
+    //     "powercfg /hibernate off", que apaga la hibernacion de toda la maquina. Derivar solo la
+    //     mitad visible seria peor que no derivar nada: la ficha diria menos de lo que el tweak
+    //     hace.
+
+    public enum ObjetivoTipo { Registro, Servicios }
+
+    // Que = lo que se toca (ruta completa del valor, o nombre del servicio).
+    // Valor = a que queda (tipo + valor objetivo, o el tipo de inicio resultante).
+    public sealed record ObjetivoItem(string Que, string Valor);
+
+    public sealed record ObjetivoTecnico(ObjetivoTipo Tipo, IReadOnlyList<ObjetivoItem> Items);
+
+    private static string HiveCorto(RegistryHive hive) => hive switch
+    {
+        RegistryHive.LocalMachine => "HKLM",
+        RegistryHive.CurrentUser  => "HKCU",
+        RegistryHive.ClassesRoot  => "HKCR",
+        RegistryHive.Users        => "HKU",
+        _                         => hive.ToString(),
+    };
+
+    private static string KindCorto(RegistryValueKind kind) => kind switch
+    {
+        RegistryValueKind.DWord       => "REG_DWORD",
+        RegistryValueKind.QWord       => "REG_QWORD",
+        RegistryValueKind.String      => "REG_SZ",
+        RegistryValueKind.ExpandString=> "REG_EXPAND_SZ",
+        RegistryValueKind.MultiString => "REG_MULTI_SZ",
+        RegistryValueKind.Binary      => "REG_BINARY",
+        _                             => kind.ToString(),
+    };
+
+    private static ObjetivoTecnico DeReg(RegEntry[] entries) => new(
+        ObjetivoTipo.Registro,
+        [.. entries.Select(e => new ObjetivoItem(
+            $@"{HiveCorto(e.Hive)}\{e.SubKey}\{e.Name}",
+            $"{KindCorto(e.Kind)} = {e.Value}"))]);
+
+    // El "resultante" de los 7 tweaks de servicios es siempre el mismo y siempre el mismo numero:
+    // Start = 4. Se toma de SvcStartValues en vez de escribir 4 a mano, para que el numero que se
+    // le muestra al usuario salga de la MISMA tabla con la que el revert escribe el registro.
+    private static ObjetivoTecnico DeSvc(string[] svcNames) => new(
+        ObjetivoTipo.Servicios,
+        [.. svcNames.Select(n => new ObjetivoItem(n, SvcStartTexto("Disabled")))]);
+
+    // Telemetry es declarativo de registro pero es anterior al helper RegEntry (viene del piloto)
+    // y guarda sus dos claves como pares (Path, Name) sueltos. Se proyecta a RegEntry SOLO para
+    // derivar y comparar -- ApplyTelemetryAsync/RevertTelemetryAsync no se tocan: siguen leyendo
+    // TelemetryKeys, que es la unica fuente de verdad de las dos rutas.
+    private static RegEntry[] TelemetryEntries() =>
+    [
+        .. TelemetryKeys.Select(k =>
+            new RegEntry(RegistryHive.LocalMachine, k.Path, k.Name, RegistryValueKind.DWord, 0))
+    ];
+
+    public static ObjetivoTecnico? DerivarObjetivo(TweakDefinition def) => def.Id switch
+    {
+        // Familia 1 -- declarativos de registro (12).
+        "Telemetry"        => DeReg(TelemetryEntries()),
+        "GPUPrio"          => DeReg(GpuPrioEntries()),
+        "PowerThrot"       => DeReg(PowerThrotEntries()),
+        "MouseAccel"       => DeReg(MouseAccelEntries()),
+        "GameDVR"          => DeReg(GameDvrEntries()),
+        "GameMode"         => DeReg(GameModeEntries()),
+        "Cortana"          => DeReg(CortanaEntries()),
+        "Notif"            => DeReg(NotifEntries()),
+        // Visual escribe un 3er valor solo con <=8 GB de RAM: se deriva con la MISMA condicion que
+        // usa Apply, para que la ficha liste lo que este equipo va a tocar de verdad y no un
+        // superconjunto. GetTotalRamGb es GlobalMemoryStatusEx (nativo, sin WMI): barato.
+        "Visual"           => DeReg(VisualEntries(GetTotalRamGb() <= 8)),
+        "DisableIPv6"      => DeReg(DisableIpv6Entries()),
+        "Win32PrioritySep" => DeReg(Win32PrioritySepEntries()),
+        "HAGS"             => DeReg(HagsEntries()),
+
+        // Familia 2 -- servicios (7).
+        "SvcDiag"          => DeSvc([SvcDiagName]),
+        "SvcXbox"          => DeSvc(SvcXboxNames),
+        "SvcWER"           => DeSvc(SvcWerNames),
+        "SvcMaps"          => DeSvc(SvcMapsNames),
+        "SvcFax"           => DeSvc(SvcFaxNames),
+        "SvcSysMain"       => DeSvc(["SysMain"]),
+        "SvcWSearch"       => DeSvc(["WSearch"]),
+
+        // Familia 3 -- imperativos (8: Tasks, TCP, PageFile, HPET, FastStartup, Nagle, Power,
+        // PoliticaTermica). Sin nada que derivar: caen en ObjetivoTecnicoManual.
+        _                  => null,
+    };
+
+    // ══ Prompt 105 (105_tweaks_reversion_honesta_y_fecha.txt) ══════════════════════════════
+    // Los tres estados posibles de un tweak APLICADO respecto de la vuelta atras. No es una
+    // clasificacion nueva: es la que el codigo ya venia aplicando de hecho (el guard HasEntry de
+    // cada RevertirAsync + la condicion de visibilidad del boton de restablecer), que hasta ahora
+    // no tenia nombre y por eso no se podia decir en la UI.
+    //
+    // Se calcula LEYENDO el almacen y la disponibilidad del restablecer, nunca contra una lista fija
+    // de Ids: si mañana un tweak gana o pierde RestablecerDefaultAsync, esto lo sigue solo.
+    public enum ReversionEstado
+    {
+        // 1 -- WinBoost aplico el tweak y guardo que habia antes. Revertir devuelve a ese valor
+        //      exacto. Es el unico caso en el que "Revertir" hace algo.
+        ConOriginal,
+
+        // 2 -- El ajuste ya estaba activado antes de que WinBoost lo tocara, asi que nunca hubo un
+        //      original que capturar (y capturarlo AHORA seria guardar el valor ya modificado: ver
+        //      la nota de TweakStateStore.SetAppliedAt). Queda la escritura del valor de fabrica.
+        SinOriginalConDefault,
+
+        // 3 -- Igual que el 2, pero ademas este tweak no tiene un default de Windows defendible
+        //      (los 7 "Riesgoso" del mapeo del prompt 57, ver docs/ARQUITECTURA_TWEAKS.md 7.7). No
+        //      hay ninguna vuelta atras automatica, y la app lo dice en vez de ofrecer un boton
+        //      que no haria nada.
+        SinVueltaAtras,
+    }
+
+    public static ReversionEstado EstadoReversion(TweakDefinition def) =>
+        App.TweakState.HasEntry(def.Id)          ? ReversionEstado.ConOriginal
+        : def.RestablecerDefaultAsync is not null ? ReversionEstado.SinOriginalConDefault
+        :                                           ReversionEstado.SinVueltaAtras;
+
+    // ── Original -> Resultante (Tarea D) ───────────────────────────────────────────────────
+    // TweakStateStore no impone un shape: cada tweak guarda el Original con la forma que le sirve
+    // (ver el comentario de SaveOriginal). Formatear eso para la ficha exige un caso por forma
+    // REAL, leida del codigo -- son 12 formas distintas hoy:
+    //
+    //   string?[]                       11 tweaks de registro (helper ApplyRegEntriesAsync)
+    //   int?[]                          Telemetry
+    //   SvcOriginal                     SvcDiag
+    //   Dictionary<string,SvcOriginal>  los otros 6 de servicios (helper ApplySvcEntriesAsync)
+    //   Dictionary<string,NagleOriginal> Nagle
+    //   Dictionary<string,string?>      HPET (elementos BCD)
+    //   Dictionary<string,bool>         Tasks
+    //   FastStartupOriginal             FastStartup
+    //   PageFileBackup                  PageFile
+    //   PowerOriginal                   Power
+    //   int?                            PoliticaTermica
+    //   string (texto crudo de netsh)   TCP
+    //
+    // Regla de honestidad, la misma que ya rige el resto del registro: si un valor no tiene
+    // equivalente claro en palabras se muestra el valor CRUDO. Un numero honesto es preferible a
+    // una traduccion inventada. Y si una forma no se puede leer, la ficha lo dice (NoFormateable)
+    // en vez de mostrar filas vacias.
+
+    public sealed record ComparacionFila(string Etiqueta, string Original, string Resultante);
+
+    // Filas vacias + NoFormateable != null = "esto no se pudo leer", y la ficha lo dice.
+    public sealed record Comparacion(IReadOnlyList<ComparacionFila> Filas, string? NoFormateable);
+
+    private const string SinValor = "(no existia)";
+
+    // Inverso de SvcStartValues, que hoy solo va de texto a numero (para ESCRIBIR el registro al
+    // revertir). Para MOSTRAR hace falta el otro sentido. No se invierte la tabla por valor porque
+    // no es inyectiva -- "Auto" y "AutoDelayed" son los dos el numero 2, y un Dictionary invertido
+    // perderia esa distincion justo cuando importa. Se mapea por la MISMA clave de texto que usa
+    // SvcStartValues, y el numero crudo que se muestra sale de esa tabla, no de una constante
+    // escrita a mano: si algun dia cambia ahi, cambia aca solo.
+    private static readonly Dictionary<string, string> SvcStartPalabras = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Boot"]        = "Arranque",
+        ["System"]      = "Sistema",
+        ["Auto"]        = "Automatico",
+        ["AutoDelayed"] = "Automatico (inicio retrasado)",
+        ["Manual"]      = "Manual",
+        ["Disabled"]    = "Deshabilitado",
+    };
+
+    private static string SvcStartTexto(string startMode)
+    {
+        string palabras = SvcStartPalabras.TryGetValue(startMode, out var p) ? p : startMode;
+        return SvcStartValues.TryGetValue(startMode, out var n) ? $"{palabras} (Start = {n})" : palabras;
+    }
+
+    private static string SvcEstadoTexto(SvcOriginal o) =>
+        $"{SvcStartTexto(o.StartMode)}, {(o.WasRunning ? "en ejecucion" : "detenido")}";
+
+    private static readonly Comparacion NoSePudoLeer =
+        new([], "WinBoost guardo un valor original para este tweak, pero no se pudo interpretar.");
+
+    // null = no hay Original capturado (WinBoost nunca aplico este tweak desde esta seccion). La
+    // ficha simplemente no muestra el bloque -- ver PREGUNTA 1 del prompt 104.
+    public static Comparacion? CompararOriginal(TweakDefinition def)
+    {
+        if (!App.TweakState.HasEntry(def.Id)) return null;
+        try { return CompararCore(def); }
+        catch { return NoSePudoLeer; }
+    }
+
+    private static Comparacion CompararCore(TweakDefinition def) => def.Id switch
+    {
+        "Telemetry"        => DeRegInt(def.Id, TelemetryEntries()),
+        "GPUPrio"          => DeRegStr(def.Id, GpuPrioEntries()),
+        "PowerThrot"       => DeRegStr(def.Id, PowerThrotEntries()),
+        "MouseAccel"       => DeRegStr(def.Id, MouseAccelEntries()),
+        "GameDVR"          => DeRegStr(def.Id, GameDvrEntries()),
+        "GameMode"         => DeRegStr(def.Id, GameModeEntries()),
+        "Cortana"          => DeRegStr(def.Id, CortanaEntries()),
+        "Notif"            => DeRegStr(def.Id, NotifEntries()),
+        "Visual"           => DeRegStr(def.Id, VisualEntries(GetTotalRamGb() <= 8)),
+        "DisableIPv6"      => DeRegStr(def.Id, DisableIpv6Entries()),
+        "Win32PrioritySep" => DeRegStr(def.Id, Win32PrioritySepEntries()),
+        "HAGS"             => DeRegStr(def.Id, HagsEntries()),
+
+        "SvcDiag"          => CompararSvcUnico(),
+        "SvcXbox"          => CompararSvcVarios("SvcXbox", SvcXboxNames),
+        "SvcWER"           => CompararSvcVarios("SvcWER", SvcWerNames),
+        "SvcMaps"          => CompararSvcVarios("SvcMaps", SvcMapsNames),
+        "SvcFax"           => CompararSvcVarios("SvcFax", SvcFaxNames),
+        "SvcSysMain"       => CompararSvcVarios("SvcSysMain", ["SysMain"]),
+        "SvcWSearch"       => CompararSvcVarios("SvcWSearch", ["WSearch"]),
+
+        "Nagle"            => CompararNagle(),
+        "HPET"             => CompararHpet(),
+        "Tasks"            => CompararTasks(),
+        "FastStartup"      => CompararFastStartup(),
+        "TCP"              => CompararTcp(),
+        "PageFile"         => CompararPageFile(),
+        "Power"            => CompararPower(),
+        "PoliticaTermica"  => CompararPoliticaTermica(),
+
+        _                  => NoSePudoLeer,
+    };
+
+    // Forma "string?[]": un elemento por RegEntry, en el MISMO orden en que ApplyRegEntriesAsync
+    // los capturo. null en una posicion = el valor no existia antes de aplicar.
+    private static Comparacion DeRegStr(string id, RegEntry[] entries)
+    {
+        var orig = App.TweakState.ReadOriginal<string?[]>(id);
+        if (orig is null) return NoSePudoLeer;
+        return new Comparacion(
+            [.. entries.Select((e, i) => new ComparacionFila(
+                e.Name,
+                i < orig.Length ? orig[i] ?? SinValor : SinValor,
+                e.Value.ToString() ?? ""))],
+            null);
+    }
+
+    // Forma "int?[]": identica en estructura a la anterior, pero Telemetry la guarda tipada como
+    // int? (viene del piloto, previo al helper generico).
+    private static Comparacion DeRegInt(string id, RegEntry[] entries)
+    {
+        var orig = App.TweakState.ReadOriginal<int?[]>(id);
+        if (orig is null) return NoSePudoLeer;
+        return new Comparacion(
+            [.. entries.Select((e, i) => new ComparacionFila(
+                e.Name,
+                i < orig.Length && orig[i] is int v ? v.ToString() : SinValor,
+                e.Value.ToString() ?? ""))],
+            null);
+    }
+
+    private static Comparacion CompararSvcUnico()
+    {
+        var orig = App.TweakState.ReadOriginal<SvcOriginal>("SvcDiag");
+        if (orig is null) return NoSePudoLeer;
+        return new Comparacion(
+            [new ComparacionFila(SvcDiagName, SvcEstadoTexto(orig), SvcStartTexto("Disabled"))], null);
+    }
+
+    private static Comparacion CompararSvcVarios(string id, string[] svcNames)
+    {
+        var orig = App.TweakState.ReadOriginal<Dictionary<string, SvcOriginal>>(id);
+        if (orig is null) return NoSePudoLeer;
+        var filas = new List<ComparacionFila>();
+        foreach (string name in svcNames)
+            filas.Add(new ComparacionFila(
+                name,
+                orig.TryGetValue(name, out var o) ? SvcEstadoTexto(o) : SinValor,
+                SvcStartTexto("Disabled")));
+        return new Comparacion(filas, null);
+    }
+
+    // Nagle guarda un registro propio por adaptador. El GUID del adaptador es lo unico que
+    // identifica la subkey, asi que se muestra crudo (no hay nombre amigable disponible sin salir
+    // a consultar la red, y esta funcion no hace I/O).
+    private static Comparacion CompararNagle()
+    {
+        var orig = App.TweakState.ReadOriginal<Dictionary<string, NagleOriginal>>("Nagle");
+        if (orig is null) return NoSePudoLeer;
+        var filas = new List<ComparacionFila>();
+        foreach (var (sub, o) in orig)
+        {
+            filas.Add(new ComparacionFila($"{sub} · TcpAckFrequency",
+                o.TcpAckFrequency?.ToString() ?? SinValor, "1"));
+            filas.Add(new ComparacionFila($"{sub} · TCPNoDelay",
+                o.TCPNoDelay?.ToString() ?? SinValor, "1"));
+        }
+        return new Comparacion(filas, null);
+    }
+
+    // HPET: diccionario elemento BCD -> valor crudo (o null = no estaba seteado). El resultante no
+    // es el mismo para los tres: useplatformclock se BORRA, los otros dos se ponen en yes -- es
+    // literalmente lo que hacen las 3 lineas de ApplyHpetAsync.
+    private static Comparacion CompararHpet()
+    {
+        var orig = App.TweakState.ReadOriginal<Dictionary<string, string?>>("HPET");
+        if (orig is null) return NoSePudoLeer;
+        return new Comparacion(
+            [.. HpetElements.Select(e => new ComparacionFila(
+                e,
+                orig.TryGetValue(e, out var v) && v is not null ? v : "(no seteado)",
+                e == "useplatformclock" ? "(se elimina)" : "yes"))],
+            null);
+    }
+
+    // Tasks: diccionario ruta completa de la tarea -> estaba habilitada si/no. La etiqueta usa
+    // solo el ultimo tramo de la ruta: las 5 rutas comparten prefijo \Microsoft\Windows\ y el
+    // nombre de la tarea es lo unico que las distingue.
+    private static Comparacion CompararTasks()
+    {
+        var orig = App.TweakState.ReadOriginal<Dictionary<string, bool>>("Tasks");
+        if (orig is null) return NoSePudoLeer;
+        return new Comparacion(
+            [.. TaskPaths.Select(t => new ComparacionFila(
+                t[(t.LastIndexOf('\\') + 1)..],
+                orig.TryGetValue(t, out var on) ? (on ? "Habilitada" : "Deshabilitada") : SinValor,
+                "Deshabilitada"))],
+            null);
+    }
+
+    private static Comparacion CompararFastStartup()
+    {
+        var orig = App.TweakState.ReadOriginal<FastStartupOriginal>("FastStartup");
+        if (orig is null) return NoSePudoLeer;
+        return new Comparacion(
+            [
+                new ComparacionFila("HiberbootEnabled", orig.HiberbootEnabled?.ToString() ?? SinValor, "0"),
+                new ComparacionFila("Hibernacion del equipo",
+                    orig.HibernateWasEnabled ? "Activada" : "Desactivada", "Desactivada"),
+            ],
+            null);
+    }
+
+    // TCP es la forma mas hostil del store: el texto CRUDO de "netsh int tcp show global", con
+    // acentos ya corrompidos por el codepage de consola y etiquetas localizadas. Se reusa el mismo
+    // reconocimiento por linea que ya usa RevertTcpAsync (validado bilingue, fix 39), pero con una
+    // variante que devuelve null en vez de caer a un fallback: en el revert el fallback es un mal
+    // menor razonable (hay que escribir ALGO), pero en la ficha mostrar un fallback como si fuera
+    // "lo que tenias" seria mentir. La fila solo aparece si el parametro se reconocio de verdad.
+    //
+    // Chimney Offload State no aparece en Windows moderno en ningun idioma (deprecado, confirmado
+    // en el fix 39): su fila normalmente NO va a existir, y eso es correcto -- no se pudo leer.
+    private static Comparacion CompararTcp()
+    {
+        string? content = App.TweakState.ReadOriginal<string>("TCP");
+        if (string.IsNullOrWhiteSpace(content)) return NoSePudoLeer;
+
+        (string Etiqueta, Func<string, bool> EsLinea, string Resultante)[] parametros =
+        [
+            ("Nivel de auto-tuning", l =>
+                l.Contains("Auto-Tuning Level", StringComparison.OrdinalIgnoreCase) ||
+                l.Contains("ajuste autom",      StringComparison.OrdinalIgnoreCase), "normal"),
+            ("Chimney Offload", l =>
+                l.Contains("Chimney Offload State", StringComparison.OrdinalIgnoreCase), "disabled"),
+            ("Receive-Side Scaling (RSS)", l =>
+                l.Contains("Receive-Side Scaling", StringComparison.OrdinalIgnoreCase) ||
+                l.Contains("escalado",             StringComparison.OrdinalIgnoreCase), "enabled"),
+            ("TCP Fast Open", l =>
+                l.Contains("Fast Open", StringComparison.OrdinalIgnoreCase) &&
+                !l.Contains("Reserva",  StringComparison.OrdinalIgnoreCase) &&
+                !l.Contains("Fallback", StringComparison.OrdinalIgnoreCase), "enabled"),
+        ];
+
+        var filas = new List<ComparacionFila>();
+        foreach (var (etiqueta, esLinea, resultante) in parametros)
+            if (MatchNetshLineOrNull(content, esLinea) is string valor)
+                filas.Add(new ComparacionFila(etiqueta, valor, resultante));
+
+        return filas.Count > 0
+            ? new Comparacion(filas, null)
+            : new Comparacion([], "El respaldo de TCP es la salida cruda de netsh y no se reconocio "
+                                + "ningun parametro en ella.");
+    }
+
+    private static string? MatchNetshLineOrNull(string content, Func<string, bool> isLabelLine)
+    {
+        foreach (string rawLine in content.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (!isLabelLine(line)) continue;
+            var m = Regex.Match(line, @":\s*(\S+)");
+            if (m.Success) return m.Groups[1].Value.ToLowerInvariant();
+        }
+        return null;
+    }
+
+    private static Comparacion CompararPageFile()
+    {
+        var backup = App.TweakState.ReadOriginal<PageFileBackup>("PageFile");
+        if (backup is null) return NoSePudoLeer;
+
+        var filas = new List<ComparacionFila>
+        {
+            new("Gestion automatica de Windows",
+                backup.AutomaticManaged ? "Activada" : "Desactivada", "Desactivada"),
+        };
+        foreach (var pf in backup.PageFiles)
+            filas.Add(new ComparacionFila(pf.Name,
+                $"{pf.InitialSize} - {pf.MaximumSize} MB", "Tamano fijo segun la RAM detectada"));
+        if (backup.PageFiles.Count == 0)
+            filas.Add(new ComparacionFila("Archivos de paginacion", SinValor,
+                "Tamano fijo segun la RAM detectada"));
+        return new Comparacion(filas, null);
+    }
+
+    // Power guarda el GUID del plan activo (crudo: resolverlo a nombre exigiria salir a powercfg,
+    // y esta funcion no hace I/O), si la hibernacion estaba encendida -- null en laptop, donde
+    // Apply directamente no la toca -- y el timeout de espera en CA en SEGUNDOS.
+    private static Comparacion CompararPower()
+    {
+        var orig = App.TweakState.ReadOriginal<PowerOriginal>("Power");
+        if (orig is null) return NoSePudoLeer;
+
+        var filas = new List<ComparacionFila>
+        {
+            new("Plan de energia activo", orig.SchemeGuid ?? SinValor, "Alto rendimiento"),
+        };
+        if (orig.HibernateWasOn is bool hib)
+            filas.Add(new ComparacionFila("Hibernacion del equipo",
+                hib ? "Activada" : "Desactivada", "Desactivada"));
+        if (orig.StandbyAcSeconds is int secs)
+            filas.Add(new ComparacionFila("Espera con el equipo enchufado",
+                secs == 0 ? "Nunca" : $"{secs / 60} min", "Nunca"));
+        return new Comparacion(filas, null);
+    }
+
+    // PoliticaTermica: un int? crudo, con -1 como "no disponible" (plan de energia personalizado
+    // sin este ajuste), tal cual lo interpreta RevertCoolingAsync.
+    private static Comparacion CompararPoliticaTermica()
+    {
+        int? orig = App.TweakState.ReadOriginal<int?>("PoliticaTermica");
+        string texto = orig switch
+        {
+            0    => "Pasiva",
+            1    => "Activa",
+            null => SinValor,
+            _    => "No disponible en el plan de energia",
+        };
+        return new Comparacion([new ComparacionFila("Politica termica", texto, "Activa")], null);
+    }
 
     // ── Helpers compartidos ────────────────────────────────────────────────────
     private static string RunProcess(string exe, string args)
