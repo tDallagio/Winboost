@@ -1,10 +1,10 @@
 # WinBoost — PENDIENTES (unificado)
 
-> **Para Claude Code:** leer al arrancar cada sesión. La migración PS1→C#/WPF está COMPLETA
+> **Para el agente (Codex):** leer al arrancar cada sesión. La migración PS1→C#/WPF está COMPLETA
 > (corte 6.3): `src-csharp/` es la única versión oficial y distribuida; el `.ps1` fue jubilado a
 > `legacy/`. El trabajo forward-looking está en los tres módulos de abajo, en este orden de
 > prioridad: **(1) rediseño UX/UI → (2) nuevas funcionalidades → (3) obligatorio para salir al
-> mercado.** Marcar `[x]` al completar y actualizar CHANGELOG.md. Reglas C# en CLAUDE.md.
+> mercado.** Marcar `[x]` al completar y actualizar CHANGELOG.md. Reglas C# en AGENTS.md.
 >
 > Este archivo unifica y reemplaza: el PENDIENTES.md previo, PENDIENTES_LANZAMIENTO.md (era PS1,
 > ya obsoleto en su mayoría) e IDEAS_BENCHMARK_COMPETITIVO.txt (backlog + análisis competitivo).

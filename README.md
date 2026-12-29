@@ -142,7 +142,7 @@ dotnet build src-csharp\WinBoost\WinBoost.csproj
 ```
 
 La validacion funcional de una release candidate se hace siempre sobre el `.exe` publicado
-por `Publish-CSharp.ps1`, nunca solo sobre `dotnet build`/`dotnet run` (ver `CLAUDE.md`). El
+por `Publish-CSharp.ps1`, nunca solo sobre `dotnet build`/`dotnet run` (ver `AGENTS.md`). El
 instalador se genera con Inno Setup 6 a partir de `src-csharp\installer\WinBoost.iss`.
 
 ---

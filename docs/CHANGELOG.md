@@ -5,6 +5,18 @@
 
 ---
 
+## Documentación: instrucciones de agente unificadas en AGENTS.md (109_sync_docs_migracion_a_codex.txt)
+
+Con la migración a Codex, `AGENTS.md` pasa a ser la única fuente de instrucciones para agentes
+y se incorpora a la lista de archivos del proyecto. `CLAUDE.md` importa esas instrucciones
+para que ambos agentes usen las mismas reglas.
+
+Se actualizaron las referencias en `docs/PENDIENTES.md`, `README.md` y
+`docs/ARQUITECTURA_TWEAKS.md`. Se agregaron a `.gitignore` los prompts numerados y la carpeta
+local `/.codex/`.
+
+---
+
 ## Tweaks: marca de recomendado y acciones en masa (106_tweaks_recomendados_y_acciones_masa.txt)
 
 Ultimo corte de codigo del rediseño del tab Tweaks. Puebla el booleano `Recomendado` que el corte

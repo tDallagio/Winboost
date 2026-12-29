@@ -658,7 +658,7 @@ pendientes abiertos de este tema.
 pestaña **"Optimizar" dentro de la app C#/WPF** (la pantalla clásica de la migración nueva,
 `<TabItem Header="Optimizar">` en `MainWindow.xaml`). NO es lo mismo que jubilar
 `legacy/OptimizarPC_App.ps1` (el PowerShell 5.1, ya congelado en `legacy/` desde el corte 6.3, sin
-relación con este corte — ver `CLAUDE.md`, sección "Código legacy"). Dos retiros distintos, de dos
+relación con este corte — ver `AGENTS.md`, sección "Código legacy"). Dos retiros distintos, de dos
 código bases distintas.
 
 Diagnóstico previo en el prompt 54 (7.6) y el prompt 65 (inventario final + confirmación de

@@ -19,6 +19,8 @@ winboost_keys*/
 
 # Prompts de trabajo para Claude Code (material interno)
 prompt_*.txt
+[0-9]*_*.txt
+/.codex/
 
 # === C# / .NET (src-csharp) ===
 # Artefactos de compilacion
