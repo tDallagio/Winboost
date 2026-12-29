@@ -5,6 +5,30 @@
 
 ---
 
+## Documentación: el bloqueo de resize queda registrado como dependencia de WPF-UI (95_nota_hooks_y_auditoria_arbol.txt)
+
+Corte de solo documentación, para cerrar los cortes 92-94 antes de commitear.
+
+- **`docs/PENDIENTES.md`, sección "Re-evaluar / deuda de producto"**: entrada nueva que registra que
+  la ventana de tamaño fijo **no se sostiene de forma puramente declarativa**. Depende de que el hook
+  de `WM_NCHITTEST` se enganche después del de `WindowChromeWorker`, y ese orden es comportamiento
+  observado de la librería, no contrato de su API. Queda anotado con qué versión se validó
+  (**WPF-UI `4.3.0`**, la que declara el `.csproj`), cuál es el síntoma si se rompe —reaparece el
+  cursor de redimensionar en los bordes— y qué re-verificar al subir de versión. El análisis completo
+  no se duplica: vive en la entrada del corte 94.
+
+- **Auditoría del árbol de trabajo contra `HEAD`** (cortes 85-94, sin commitear). Se recorrió cada
+  hunk y se atribuyó a su corte. Hallazgo de trazabilidad: **hay cambios sin atribuir a ningún corte
+  registrado, uno de ellos funcional**, entrados entre los cortes 92 y 93 sin quedar declarados en el
+  resumen de su corte. Se verificó que ninguno toca licencias, rutas de archivos, endpoints de red ni
+  privilegios. El inventario se reportó en el chat para que Tomy decida qué commitear; **no se
+  revirtió ni modificó nada** — la auditoría es de solo lectura y el cambio funcional en cuestión es
+  correcto y se conserva.
+
+Sin cambios de código, XAML ni scripts.
+
+---
+
 ## Fix: el cursor de redimensionar en los bordes — el hit-test lo resolvía DWM, no el chrome (94_cursor_resize_bordes.txt)
 
 Tras el corte 93 la ventana ya no se redimensionaba (validado arrastrando), pero el cursor **seguía

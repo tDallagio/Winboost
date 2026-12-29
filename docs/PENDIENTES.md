@@ -346,6 +346,16 @@ vs. esfuerzo, tal como está clasificado en el benchmark competitivo.
 
 ## Re-evaluar / deuda de producto
 
+- [ ] **Re-verificar al actualizar WPF-UI: el bloqueo de resize depende del orden de hooks.** La
+      ventana fija no se sostiene solo con `ResizeMode="NoResize"` — `FluentWindow` deja
+      `GlassFrameThickness` en un valor no-default y DWM termina respondiendo los códigos de borde
+      por su cuenta. Lo tapa un hook de `WM_NCHITTEST` (`MainWindow.BlockResizeHitTest`) que, para
+      ganarle al de `WindowChromeWorker`, se re-engancha tras `ContentRendered` y en cada
+      `Activated`. **Ese orden es comportamiento observado, no contrato de la API.** Validado con
+      **WPF-UI `4.3.0`**. Al subir de versión: correr la app y pasar el mouse por los cuatro bordes
+      y las cuatro esquinas — si reaparece el cursor de redimensionar, el worker de la librería
+      cambió cuándo engancha y hay que recolocar el hook. Detalle completo en `CHANGELOG.md`
+      (corte 94).
 - [ ] **Purga de RAM (Standby List):** falla con `STATUS_PRIVILEGE_NOT_HELD` (el
       `AdjustTokenPrivileges` "tiene éxito" sin habilitar el privilegio; no se verifica GetLastError).
       Bug heredado del PS1. Decisión: **arreglar el P/Invoke O sacar/degradar por placebo** (Windows
